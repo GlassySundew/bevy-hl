@@ -7,6 +7,78 @@ class Main {
     static function main() {
         trace('Bevy HashLink bridge ABI ${Native.bridge_version()}');
 
+		final relationWorld = new World();
+		final inventory = relationWorld.spawn();
+		final otherInventory = relationWorld.spawn();
+		final slot = relationWorld.spawn();
+		final secondSlot = relationWorld.spawn();
+		if (relationWorld.related(inventory, ItemSlotParent).length != 0
+			|| relationWorld.parentOf(slot, ItemSlotParent) != null)
+			throw "Empty relationship was not empty";
+		relationWorld.add(slot, new ItemSlotParent(inventory));
+		relationWorld.add(secondSlot, new ItemSlotParent(inventory));
+		relationWorld.add(slot, new BelongingParent(inventory));
+		final slotQuery = relationWorld.getQuery([ItemSlotParent]);
+		if (relationWorld.parentOf(slot, ItemSlotParent) != inventory
+			|| relationWorld.get(slot, ItemSlotParent).target != inventory
+			|| slotQuery.length != 2
+			|| relationWorld.related(inventory, ItemSlotParent).join(",") != [slot, secondSlot].join(",")
+			|| relationWorld.related(inventory, BelongingParent).join(",") != [slot].join(","))
+			throw "Relationship link or independent kind failed";
+		final detachedSnapshot = relationWorld.related(inventory, ItemSlotParent);
+		detachedSnapshot.resize(0);
+		if (relationWorld.related(inventory, ItemSlotParent).length != 2)
+			throw "Relationship snapshot changed native target";
+		#if (debug || ecs_duplicate_add_check)
+		var duplicateRelationRejected = false;
+		try relationWorld.add(slot, new ItemSlotParent(otherInventory))
+		catch (_:haxe.Exception) duplicateRelationRejected = true;
+		if (!duplicateRelationRejected || relationWorld.parentOf(slot, ItemSlotParent) != inventory)
+			throw "Duplicate relationship add changed parent";
+		#end
+		relationWorld.replace(slot, new ItemSlotParent(otherInventory));
+		if (relationWorld.related(inventory, ItemSlotParent).join(",") != [secondSlot].join(",")
+			|| relationWorld.related(otherInventory, ItemSlotParent).join(",") != [slot].join(","))
+			throw "Immediate reparent failed";
+		slotQuery.componentStorages[0].replace(slot, new ItemSlotParent(inventory));
+		if (relationWorld.parentOf(slot, ItemSlotParent) != inventory
+			|| relationWorld.related(otherInventory, ItemSlotParent).length != 0)
+			throw "Dynamic relationship storage replacement failed";
+		final goneParent = relationWorld.spawn();
+		relationWorld.despawn(goneParent);
+		var invalidReparentRejected = false;
+		try relationWorld.replace(slot, new ItemSlotParent(goneParent))
+		catch (_:haxe.Exception) invalidReparentRejected = true;
+		if (!invalidReparentRejected || relationWorld.parentOf(slot, ItemSlotParent) != inventory
+			|| relationWorld.get(slot, ItemSlotParent).target != inventory)
+			throw "Invalid reparent changed existing relationship";
+		relationWorld.replace(slot, new ItemSlotParent(otherInventory));
+		if (!relationWorld.remove(slot, ItemSlotParent)
+			|| relationWorld.remove(slot, ItemSlotParent)
+			|| relationWorld.parentOf(slot, ItemSlotParent) != null
+			|| relationWorld.related(otherInventory, ItemSlotParent).length != 0)
+			throw "Relationship unlink failed";
+		relationWorld.add(slot, new ItemSlotParent(inventory));
+		relationWorld.despawn(inventory);
+		if (relationWorld.parentOf(slot, ItemSlotParent) != null
+			|| relationWorld.parentOf(secondSlot, ItemSlotParent) != null
+			|| relationWorld.has(slot, ItemSlotParent)
+			|| slotQuery.length != 0
+			|| !relationWorld.entityExists(slot)
+			|| !relationWorld.entityExists(secondSlot)
+			|| relationWorld.parentOf(slot, BelongingParent) != null)
+			throw "Parent despawn did not detach live children";
+		relationWorld.add(slot, new ItemSlotParent(otherInventory));
+		relationWorld.despawn(slot);
+		if (relationWorld.related(otherInventory, ItemSlotParent).length != 0)
+			throw "Child despawn left stale target entry";
+		var invalidLinkRejected = false;
+		try relationWorld.add(secondSlot, new ItemSlotParent(inventory))
+		catch (_:haxe.Exception) invalidLinkRejected = true;
+		if (!invalidLinkRejected || relationWorld.parentOf(secondSlot, ItemSlotParent) != null)
+			throw "Invalid parent was accepted";
+		relationWorld.close();
+
         final chainWorld = new World();
 		final sameFrameSystems = new SystemList(chainWorld, "SameFrameChain");
 		chainWorld.activeSystems.add(sameFrameSystems);

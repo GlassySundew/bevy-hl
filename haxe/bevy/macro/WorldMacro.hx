@@ -8,6 +8,27 @@ import haxe.macro.TypeTools;
 import bevy.macro.ComponentTypeRegistry.RegisteredComponent;
 
 class WorldMacro {
+    public static function parentOf(world:Expr, child:Expr, kind:Expr):Expr {
+        final name = relationshipName(kind);
+        return macro $world.parentDynamic($child, $v{name});
+    }
+
+    public static function related(world:Expr, parent:Expr, kind:Expr):Expr {
+        final name = relationshipName(kind);
+        return macro $world.relatedDynamic($parent, $v{name});
+    }
+
+    static function relationshipName(expr:Expr):String {
+        final printed = fieldChain(expr);
+        if (printed == null) Context.error("Expected a relationship type", expr.pos);
+        final type = Context.getType(printed);
+        switch (type) {
+            case TInst(ref, _) if (ref.get().meta.has(":bevyRelationship")):
+            default: Context.error('$printed must be a class marked @:bevyRelationship', expr.pos);
+        }
+        return TypeTools.toString(type);
+    }
+
     public static function add(world:Expr, entity:Expr, component:Expr):Expr {
         final info = componentFromValue(component);
         final id = registration(world, info);

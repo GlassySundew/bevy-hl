@@ -3,6 +3,7 @@ package bevy;
 typedef ComponentDefinition = {
 	final name : String;
 	final sparse : Bool;
+	final relationship : Bool;
 }
 
 /** Runtime component descriptors restored from resources attached to typed modules. */
@@ -13,13 +14,14 @@ class ComponentCatalog {
 	static final definitions : Array<Null<ComponentDefinition>> = [];
 	static var resourcesLoaded : Bool = false;
 
-	public static function register( id : Int, name : String, sparse : Bool ) : Bool {
+	public static function register( id : Int, name : String, sparse : Bool, ?relationship : Bool = false ) : Bool {
 
 		while ( definitions.length <= id ) definitions.push( null );
 		final existing = definitions[id];
-		if ( existing != null && ( existing.name != name || existing.sparse != sparse ) )
+		if ( existing != null && ( existing.name != name || existing.sparse != sparse
+			|| existing.relationship != relationship ) )
 			throw 'Conflicting component descriptor for compile-time id $id';
-		definitions[id] = { name: name, sparse: sparse };
+		definitions[id] = { name: name, sparse: sparse, relationship: relationship };
 		return true;
 	}
 
@@ -38,7 +40,9 @@ class ComponentCatalog {
 			if ( id == null || bytes == null || bytes.length == 0 )
 				throw 'Invalid Bevy component resource $resourceName';
 			final payload = bytes.toString();
-			register( id, payload.substr( 1 ), payload.charAt( 0 ) == "1" );
+			final hasKind = payload.length > 1 && (payload.charAt(1) == "0" || payload.charAt(1) == "1");
+			register(id, payload.substr(hasKind ? 2 : 1), payload.charAt(0) == "1",
+				hasKind && payload.charAt(1) == "1");
 		}
 	}
 

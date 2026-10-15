@@ -114,6 +114,14 @@ class Native {
 		return false;
 	}
 
+	public static function relation_register(world : NativeWorld, name : String) : Int return -1;
+	public static function relation_bind(world : NativeWorld, kind : Int, bridgeId : Int) : Bool return false;
+	public static function relation_set(world : NativeWorld, kind : Int, child : Int, parent : Int) : Bool return false;
+	public static function relation_remove(world : NativeWorld, kind : Int, child : Int) : Bool return false;
+	public static function relation_parent(world : NativeWorld, kind : Int, child : Int) : Int return -1;
+	public static function relation_count(world : NativeWorld, kind : Int, parent : Int) : Int return -1;
+	public static function relation_fill(world : NativeWorld, kind : Int, parent : Int, out : NativeInts) : Bool return false;
+
 	public static function query_new(
 		world : NativeWorld,
 		required : NativeInts,

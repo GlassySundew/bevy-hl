@@ -136,13 +136,42 @@ haxelib dev bevy-hl {your\path\to\hashlink}\libs\bevy
 - Haxe objects are opaque dynamically registered Bevy components. Native Rust
   systems cannot yet borrow their fields as typed Rust structs.
 - Queries are immediate snapshots rather than cached Bevy `QueryState` values.
-- Native Bevy schedules/messages, observers, relationships, and
+- Native Bevy schedules/messages, observers, and
   change detection are not exposed yet. The Haxe-facing system scheduler and
   typed event router are single-threaded and described below.
 
 The next useful layers are native Bevy observers and change tracking. They can
 reuse the same macro technique: compile-time Haxe types become stable runtime
 registrations.
+
+## Relationships
+
+Mark an immutable source component with `@:bevyRelationship`. Its final `target`
+field holds a `bevy.Entity`. Each marked type defines an independent one-to-many
+relationship:
+
+```haxe
+@:bevyRelationship
+class ItemSlotParent {
+    public final target:bevy.Entity;
+    public function new(target:bevy.Entity) this.target = target;
+}
+
+world.add(slot, new ItemSlotParent(inventory));
+world.replace(slot, new ItemSlotParent(otherInventory)); // reparent immediately
+world.remove(slot, ItemSlotParent);                        // unlink immediately
+
+final parent = world.get(slot, ItemSlotParent)?.target;
+final slots:Array<bevy.Entity> = world.related(inventory, ItemSlotParent);
+```
+
+The source remains a regular queryable Haxe component. Bevy stores a separate
+native source component and reverse target collection for each relationship
+type. The bridge keeps both sides synchronized during add, replace, remove, and
+despawn. `related` returns a fresh snapshot; changing it cannot change the
+relationship. Parent despawn detaches children but does not despawn them.
+Invalid or self targets are rejected. Change a link by replacing its component;
+do not mutate the component object through reflection or unsafe code.
 
 ## Resources
 

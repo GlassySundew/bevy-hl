@@ -25,6 +25,7 @@ class World {
 	public var nativeHandle( default, null ) : NativeWorld;
 
 	final registeredComponentStorages : Array<Null<DynamicComponentStorage>> = [];
+	final relationshipKinds : Map<String, Int> = [];
 
 	var closed : Bool = false;
 
@@ -202,6 +203,44 @@ class World {
 		return Native.despawn( nativeHandle, entity.handle );
 	}
 
+	function relationshipKind(name : String) : Int {
+		ensureOpen();
+		final cached = relationshipKinds.get(name);
+		if (cached != null) return cached;
+		final kind = Native.relation_register(nativeHandle, name);
+		if (kind < 0) throw 'Could not register relationship $name';
+		relationshipKinds.set(name, kind);
+		return kind;
+	}
+
+	@:noCompletion public function parentDynamic(child : Entity, name : String) : Null<Entity> {
+		final handle = Native.relation_parent(nativeHandle, relationshipKind(name), child.handle);
+		return handle < 0 ? null : new Entity(handle);
+	}
+
+	/** Returns a fresh snapshot. The native relationship target remains private. */
+	@:noCompletion public function relatedDynamic(parent : Entity, name : String) : Array<Entity> {
+		#if macro
+		return [];
+		#else
+		final kind = relationshipKind(name);
+		final count = Native.relation_count(nativeHandle, kind, parent.handle);
+		if (count < 0) throw 'Invalid parent $parent for relationship $name';
+		final handles = new hl.NativeArray<Int>(count);
+		if (!Native.relation_fill(nativeHandle, kind, parent.handle, handles))
+			throw 'Could not read relationship $name for $parent';
+		return [for (index in 0...count) new Entity(handles[index])];
+		#end
+	}
+
+	public #if !macro macro #else static #end function parentOf(
+		ethis : ExprOf<World>, child : ExprOf<Entity>, kind : Expr
+	) : ExprOf<Null<Entity>> return WorldMacro.parentOf(ethis, child, kind);
+
+	public #if !macro macro #else static #end function related(
+		ethis : ExprOf<World>, parent : ExprOf<Entity>, kind : Expr
+	) : ExprOf<Array<Entity>> return WorldMacro.related(ethis, parent, kind);
+
 	/** Returns a fresh snapshot of every currently live entity in this world. */
 	public function entities() : Array<Entity> {
 
@@ -242,6 +281,12 @@ class World {
 	) : Void {
 
 		ensureOpen();
+		final definition = ComponentCatalog.get(component);
+		if (definition != null && definition.relationship) {
+			insertRelationshipComponent(entity, component, value, definition.name,
+				#if (debug || ecs_duplicate_add_check) true #else false #end);
+			return;
+		}
 		final result = Native.component_insert(
 			nativeHandle,
 			entity.handle,
@@ -268,6 +313,11 @@ class World {
 	) : Void {
 
 		ensureOpen();
+		final definition = ComponentCatalog.get(component);
+		if (definition != null && definition.relationship) {
+			insertRelationshipComponent(entity, component, value, definition.name, false);
+			return;
+		}
 		if ( Native.component_insert(
 			nativeHandle,
 			entity.handle,
@@ -299,7 +349,35 @@ class World {
 	@:noCompletion public inline function removeDynamic( entity : Entity, component : Int ) : Bool {
 
 		ensureOpen();
-		return Native.component_remove( nativeHandle, entity.handle, component );
+		final removed = Native.component_remove( nativeHandle, entity.handle, component );
+		final definition = ComponentCatalog.get(component);
+		if (removed && definition != null && definition.relationship)
+			Native.relation_remove(nativeHandle, relationshipKind(definition.name), entity.handle);
+		return removed;
+	}
+
+	function insertRelationshipComponent(entity : Entity, component : Int, value : Dynamic,
+		name : String, rejectDuplicate : Bool) : Void {
+		ensureComponentRegistered(component);
+		if (rejectDuplicate && Native.component_has(nativeHandle, entity.handle, component))
+			throw 'Cannot add duplicate component $name to $entity';
+		final target : Dynamic = value == null ? null : Reflect.field(value, "target");
+		if (target == null || !Std.isOfType(target, Int))
+			throw 'Relationship $name requires a target entity';
+		final kind = relationshipKind(name);
+		if (!Native.relation_bind(nativeHandle, kind, component))
+			throw 'Could not bind relationship $name to component $component';
+		final oldParent = Native.relation_parent(nativeHandle, kind, entity.handle);
+		if (!Native.relation_set(nativeHandle, kind, entity.handle, (cast target : Entity).handle))
+			throw 'Cannot link $entity to $target through $name';
+		final result = Native.component_insert(nativeHandle, entity.handle, component, value, false);
+		if (result != Native.COMPONENT_INSERTED) {
+			if (oldParent < 0)
+				Native.relation_remove(nativeHandle, kind, entity.handle);
+			else
+				Native.relation_set(nativeHandle, kind, entity.handle, oldParent);
+			throw 'Could not insert relationship component $name into $entity';
+		}
 	}
 
 	/** Registers every component descriptor generated for this binary. */

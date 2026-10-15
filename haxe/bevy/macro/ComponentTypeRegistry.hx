@@ -12,6 +12,7 @@ typedef RegisteredComponent = {
 	final type : Type;
 	final complexType : ComplexType;
 	final sparse : Bool;
+	final relationship : Bool;
 }
 
 /** Dense component IDs recovered from resources when compiler modules are reused. */
@@ -79,7 +80,8 @@ class ComponentTypeRegistry {
 			name : name,
 			type : type,
 			complexType : complexType,
-			sparse : hasSparseMetadata( type )
+			sparse : hasSparseMetadata( type ),
+			relationship : hasRelationshipMetadata( type )
 		};
 		return component;
 	}
@@ -98,14 +100,21 @@ class ComponentTypeRegistry {
 		return RESOURCE_PREFIX + id + "." + StringTools.hex( moduleId, 8 );
 	}
 
-	static function descriptorName( bytes : Null<haxe.io.Bytes> ) : Null<String>
-		return bytes == null || bytes.length == 0 ? null : bytes.toString().substr( 1 );
+	static function descriptorName( bytes : Null<haxe.io.Bytes> ) : Null<String> {
+		if (bytes == null || bytes.length == 0) return null;
+		final payload = bytes.toString();
+		return payload.length > 1 && (payload.charAt(1) == "0" || payload.charAt(1) == "1")
+			? payload.substr(2) : payload.substr(1);
+	}
 
 	static function bindDescriptorResource( component : RegisteredComponent ) : Void {
 
 		Context.addResource(
 			resourceName( component.id ),
-			haxe.io.Bytes.ofString( ( component.sparse ? "1" : "0" ) + component.name )
+			haxe.io.Bytes.ofString(
+				( component.sparse ? "1" : "0" )
+				+ ( component.relationship ? "1" : "0" ) + component.name
+			)
 		);
 	}
 
@@ -121,6 +130,19 @@ class ComponentTypeRegistry {
 			case TType( ref, _ ):
 				ref.get().meta.has( ":bevySparseSet" )
 				|| hasSparseMetadata( Context.follow( type ) );
+			default: false;
+		}
+	}
+
+	static function hasRelationshipMetadata(type : Type) : Bool {
+		return switch (type) {
+			case TInst(ref, _) if (ref.get().meta.has(":bevyRelationship")):
+				final target = Lambda.find(ref.get().fields.get(), field -> field.name == "target");
+				if (target == null || TypeTools.toString(target.type) != "bevy.Entity")
+					Context.error('Relationship ${ref.get().name} needs a target:bevy.Entity field', ref.get().pos);
+				if (switch target.kind { case FVar(_, AccCtor): false; default: true; })
+					Context.error('Relationship ${ref.get().name} target must be final', target.pos);
+				true;
 			default: false;
 		}
 	}

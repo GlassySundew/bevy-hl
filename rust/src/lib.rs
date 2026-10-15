@@ -5,7 +5,9 @@
 
 use std::{
     alloc::Layout,
+    collections::HashMap,
     ffi::{CStr, c_char, c_void},
+    sync::{Arc, OnceLock},
 };
 
 use bevy_ecs::{
@@ -14,9 +16,10 @@ use bevy_ecs::{
     prelude::World,
     ptr::OwningPtr,
     query::{QueryBuilder, QueryState},
+    relationship::RelationshipAccessorInitializer,
 };
 
-pub const BRIDGE_VERSION: u32 = 5;
+pub const BRIDGE_VERSION: u32 = 6;
 pub const COMPONENT_INSERT_FAILED: u32 = 0;
 pub const COMPONENT_INSERTED: u32 = 1;
 pub const COMPONENT_INSERT_DUPLICATE: u32 = 2;
@@ -44,9 +47,29 @@ pub struct BridgeWorld {
     world: World,
     component_ids: Vec<Option<ComponentId>>,
     component_descriptors: Vec<Option<(String, bool)>>,
-    entities: std::collections::HashMap<u32, Entity>,
-    entity_handles: std::collections::HashMap<Entity, u32>,
+    entities: HashMap<u32, Entity>,
+    entity_handles: HashMap<Entity, u32>,
     next_entity_handle: u32,
+    relations: Vec<RelationPair>,
+}
+
+struct RelationPair {
+    name: String,
+    source: ComponentId,
+    target: ComponentId,
+    haxe_source: Option<ComponentId>,
+}
+
+unsafe fn drop_relation_target(ptr: OwningPtr<'_>) {
+    // SAFETY: Relation targets use exactly this Vec<Entity> layout.
+    drop(unsafe { ptr.read::<Vec<Entity>>() });
+}
+
+unsafe fn relation_target_iter<'a>(
+    ptr: bevy_ecs::ptr::Ptr<'a>,
+) -> Box<dyn Iterator<Item = Entity> + 'a> {
+    // SAFETY: This accessor is registered only for Vec<Entity> target components.
+    Box::new(unsafe { ptr.deref::<Vec<Entity>>() }.iter().copied())
 }
 
 impl BridgeWorld {
@@ -55,9 +78,10 @@ impl BridgeWorld {
             world: World::new(),
             component_ids: Vec::new(),
             component_descriptors: Vec::new(),
-            entities: std::collections::HashMap::new(),
-            entity_handles: std::collections::HashMap::new(),
+            entities: HashMap::new(),
+            entity_handles: HashMap::new(),
             next_entity_handle: 1,
+            relations: Vec::new(),
         }
     }
 
@@ -68,6 +92,38 @@ impl BridgeWorld {
     fn entity(&self, handle: u32) -> Option<Entity> {
         self.entities.get(&handle).copied()
     }
+}
+
+fn relation_parent(world: &World, child: Entity, source: ComponentId) -> Option<Entity> {
+    let ptr = world.get_by_id(child, source)?;
+    // SAFETY: Relation sources use exactly the Entity layout.
+    Some(unsafe { *ptr.deref::<Entity>() })
+}
+
+fn relation_children(world: &World, parent: Entity, target: ComponentId) -> Option<&Vec<Entity>> {
+    let ptr = world.get_by_id(parent, target)?;
+    // SAFETY: Relation targets use exactly the Vec<Entity> layout.
+    Some(unsafe { ptr.deref::<Vec<Entity>>() })
+}
+
+fn unlink_relation(world: &mut World, child: Entity, pair: &RelationPair) -> bool {
+    let Some(parent) = relation_parent(world, child, pair.source) else {
+        return false;
+    };
+    if let Ok(mut parent_mut) = world.get_entity_mut(parent) {
+        if let Ok(mut ptr) = parent_mut.get_mut_by_id(pair.target) {
+            // SAFETY: Relation targets use exactly the Vec<Entity> layout.
+            let children = unsafe { ptr.as_mut().deref_mut::<Vec<Entity>>() };
+            children.retain(|item| *item != child);
+            if children.is_empty() {
+                parent_mut.remove_by_id(pair.target);
+            }
+        }
+    }
+    if let Ok(mut child_mut) = world.get_entity_mut(child) {
+        child_mut.remove_by_id(pair.source);
+    }
+    true
 }
 
 pub struct BridgeQuery {
@@ -218,11 +274,271 @@ pub unsafe extern "C" fn bevy_rs_despawn(world: *mut BridgeWorld, handle: u32) -
     let Some(world) = world_mut(world) else {
         return false;
     };
-    let Some(entity) = world.entities.remove(&handle) else {
+    let Some(entity) = world.entity(handle) else {
         return false;
     };
+    if world.world.get_entity(entity).is_err() {
+        return false;
+    }
+    for pair in &world.relations {
+        unlink_relation(&mut world.world, entity, pair);
+        let children = relation_children(&world.world, entity, pair.target)
+            .cloned()
+            .unwrap_or_default();
+        for child in children {
+            unlink_relation(&mut world.world, child, pair);
+            if let Some(component) = pair.haxe_source
+                && let Ok(mut child_mut) = world.world.get_entity_mut(child)
+            {
+                child_mut.remove_by_id(component);
+            }
+        }
+    }
+    world.entities.remove(&handle);
     world.entity_handles.remove(&entity);
     world.world.despawn(entity)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bevy_rs_relation_register(
+    world: *mut BridgeWorld,
+    name: *const c_char,
+) -> i32 {
+    let Some(world) = world_mut(world) else {
+        return -1;
+    };
+    if name.is_null() {
+        return -1;
+    }
+    // SAFETY: C provides a null-terminated UTF-8 component name.
+    let Ok(name) = (unsafe { CStr::from_ptr(name) }).to_str() else {
+        return -1;
+    };
+    if let Some(index) = world.relations.iter().position(|pair| pair.name == name) {
+        return index as i32;
+    }
+    if world.relations.len() >= i32::MAX as usize {
+        return -1;
+    }
+    let source_slot = Arc::new(OnceLock::new());
+    let target_slot = Arc::new(OnceLock::new());
+    let target_lookup = Arc::clone(&target_slot);
+    let source_lookup = Arc::clone(&source_slot);
+    // SAFETY: Every source insertion uses Entity; every target insertion uses Vec<Entity>.
+    let source_descriptor = unsafe {
+        ComponentDescriptor::new_with_layout(
+            format!("{name}::Relationship"),
+            StorageType::Table,
+            Layout::new::<Entity>(),
+            None,
+            false,
+            ComponentCloneBehavior::Ignore,
+            Some(RelationshipAccessorInitializer::Relationship {
+                entity_field_offset: 0,
+                linked_spawn: false,
+                allow_self_referential: false,
+                relationship_target_getter: Arc::new(move |_| target_lookup.get().copied()),
+            }),
+        )
+    };
+    let target_descriptor = unsafe {
+        ComponentDescriptor::new_with_layout(
+            format!("{name}::RelationshipTarget"),
+            StorageType::Table,
+            Layout::new::<Vec<Entity>>(),
+            Some(drop_relation_target),
+            true,
+            ComponentCloneBehavior::Ignore,
+            Some(RelationshipAccessorInitializer::RelationshipTarget {
+                iter: relation_target_iter,
+                linked_spawn: false,
+                allow_self_referential: false,
+                relationship_getter: Arc::new(move |_| source_lookup.get().copied()),
+            }),
+        )
+    };
+    let source = world
+        .world
+        .register_component_with_descriptor(source_descriptor);
+    let _ = source_slot.set(source);
+    let target = world
+        .world
+        .register_component_with_descriptor(target_descriptor);
+    let _ = target_slot.set(target);
+    let index = world.relations.len() as i32;
+    world.relations.push(RelationPair {
+        name: name.to_owned(),
+        source,
+        target,
+        haxe_source: None,
+    });
+    index
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bevy_rs_relation_bind(
+    world: *mut BridgeWorld,
+    kind: u32,
+    bridge_id: u32,
+) -> bool {
+    let Some(world) = world_mut(world) else {
+        return false;
+    };
+    let Some(component) = world.component_id(bridge_id) else {
+        return false;
+    };
+    let Some(pair) = world.relations.get_mut(kind as usize) else {
+        return false;
+    };
+    if pair
+        .haxe_source
+        .is_some_and(|existing| existing != component)
+    {
+        return false;
+    }
+    pair.haxe_source = Some(component);
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bevy_rs_relation_set(
+    world: *mut BridgeWorld,
+    kind: u32,
+    child: u32,
+    parent: u32,
+) -> bool {
+    let Some(world) = world_mut(world) else {
+        return false;
+    };
+    let Some(pair) = world.relations.get(kind as usize) else {
+        return false;
+    };
+    if pair.haxe_source.is_none() {
+        return false;
+    }
+    let (Some(child), Some(parent)) = (world.entity(child), world.entity(parent)) else {
+        return false;
+    };
+    if child == parent
+        || world.world.get_entity(child).is_err()
+        || world.world.get_entity(parent).is_err()
+    {
+        return false;
+    }
+    if relation_parent(&world.world, child, pair.source) == Some(parent) {
+        return true;
+    }
+    unlink_relation(&mut world.world, child, pair);
+    OwningPtr::make(parent, |ptr| {
+        // SAFETY: Source descriptor has Entity layout.
+        unsafe { world.world.entity_mut(child).insert_by_id(pair.source, ptr) };
+    });
+    if let Ok(mut parent_mut) = world.world.get_entity_mut(parent) {
+        if let Ok(mut ptr) = parent_mut.get_mut_by_id(pair.target) {
+            // SAFETY: Target descriptor has Vec<Entity> layout.
+            let children = unsafe { ptr.as_mut().deref_mut::<Vec<Entity>>() };
+            children.push(child);
+        } else {
+            OwningPtr::make(vec![child], |ptr| {
+                // SAFETY: Target descriptor has Vec<Entity> layout.
+                unsafe { parent_mut.insert_by_id(pair.target, ptr) };
+            });
+        }
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bevy_rs_relation_remove(
+    world: *mut BridgeWorld,
+    kind: u32,
+    child: u32,
+) -> bool {
+    let Some(world) = world_mut(world) else {
+        return false;
+    };
+    let Some(pair) = world.relations.get(kind as usize) else {
+        return false;
+    };
+    let Some(child) = world.entity(child) else {
+        return false;
+    };
+    unlink_relation(&mut world.world, child, pair)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bevy_rs_relation_parent(
+    world: *mut BridgeWorld,
+    kind: u32,
+    child: u32,
+) -> u32 {
+    let Some(world) = world_mut(world) else {
+        return u32::MAX;
+    };
+    let (Some(pair), Some(child)) = (world.relations.get(kind as usize), world.entity(child))
+    else {
+        return u32::MAX;
+    };
+    relation_parent(&world.world, child, pair.source)
+        .and_then(|entity| world.entity_handles.get(&entity).copied())
+        .unwrap_or(u32::MAX)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bevy_rs_relation_count(
+    world: *mut BridgeWorld,
+    kind: u32,
+    parent: u32,
+) -> i32 {
+    let Some(world) = world_mut(world) else {
+        return -1;
+    };
+    let (Some(pair), Some(parent)) = (world.relations.get(kind as usize), world.entity(parent))
+    else {
+        return -1;
+    };
+    if world.world.get_entity(parent).is_err() {
+        return -1;
+    }
+    relation_children(&world.world, parent, pair.target)
+        .map(|children| children.len().min(i32::MAX as usize) as i32)
+        .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bevy_rs_relation_fill(
+    world: *mut BridgeWorld,
+    kind: u32,
+    parent: u32,
+    out: *mut u32,
+    len: usize,
+) -> bool {
+    let Some(world) = world_mut(world) else {
+        return false;
+    };
+    let (Some(pair), Some(parent)) = (world.relations.get(kind as usize), world.entity(parent))
+    else {
+        return false;
+    };
+    if world.world.get_entity(parent).is_err() {
+        return false;
+    }
+    let children = relation_children(&world.world, parent, pair.target);
+    let count = children.map_or(0, Vec::len);
+    if len != count || (len > 0 && out.is_null()) {
+        return false;
+    }
+    if let Some(children) = children {
+        // SAFETY: C provides exactly len writable u32 slots.
+        let out = unsafe { std::slice::from_raw_parts_mut(out, len) };
+        for (slot, child) in out.iter_mut().zip(children) {
+            let Some(handle) = world.entity_handles.get(child) else {
+                return false;
+            };
+            *slot = *handle;
+        }
+    }
+    true
 }
 
 #[unsafe(no_mangle)]
@@ -510,6 +826,52 @@ mod tests {
         assert_eq!(
             unsafe { bevy_rs_component_get(bridge_ptr, handle, bridge_id) },
             second
+        );
+    }
+
+    #[test]
+    fn dynamic_relationship_registers_bevy_accessors_and_detaches_on_despawn() {
+        let mut bridge = BridgeWorld::new();
+        let bridge_ptr = &mut bridge as *mut BridgeWorld;
+        let name = CString::new("test.ItemSlotParent").unwrap();
+        unsafe { bevy_rs_component_register(bridge_ptr, 3, name.as_ptr(), false) };
+        let kind = unsafe { bevy_rs_relation_register(bridge_ptr, name.as_ptr()) };
+        assert!(unsafe { bevy_rs_relation_bind(bridge_ptr, kind as u32, 3) });
+        let parent = unsafe { bevy_rs_spawn(bridge_ptr) };
+        let child = unsafe { bevy_rs_spawn(bridge_ptr) };
+        assert!(unsafe { bevy_rs_relation_set(bridge_ptr, kind as u32, child, parent) });
+        let pair = &bridge.relations[kind as usize];
+        assert!(
+            bridge
+                .world
+                .components()
+                .get_info(pair.source)
+                .unwrap()
+                .relationship_accessor()
+                .is_some()
+        );
+        assert!(
+            bridge
+                .world
+                .components()
+                .get_info(pair.target)
+                .unwrap()
+                .relationship_accessor()
+                .is_some()
+        );
+        assert_eq!(
+            unsafe { bevy_rs_relation_parent(bridge_ptr, kind as u32, child) },
+            parent
+        );
+        assert_eq!(
+            unsafe { bevy_rs_relation_count(bridge_ptr, kind as u32, parent) },
+            1
+        );
+        assert!(unsafe { bevy_rs_despawn(bridge_ptr, parent) });
+        assert!(unsafe { bevy_rs_entity_exists(bridge_ptr, child) });
+        assert_eq!(
+            unsafe { bevy_rs_relation_parent(bridge_ptr, kind as u32, child) },
+            u32::MAX
         );
     }
 }

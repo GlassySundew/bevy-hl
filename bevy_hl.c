@@ -15,6 +15,13 @@ extern uint32_t bevy_rs_spawn(BridgeWorld *world);
 extern bool bevy_rs_entity_exists(BridgeWorld *world, uint32_t entity);
 extern uint32_t bevy_rs_entity_generation(BridgeWorld *world, uint32_t entity);
 extern bool bevy_rs_despawn(BridgeWorld *world, uint32_t entity);
+extern int32_t bevy_rs_relation_register(BridgeWorld *world, const char *name);
+extern bool bevy_rs_relation_bind(BridgeWorld *world, uint32_t kind, uint32_t bridge_id);
+extern bool bevy_rs_relation_set(BridgeWorld *world, uint32_t kind, uint32_t child, uint32_t parent);
+extern bool bevy_rs_relation_remove(BridgeWorld *world, uint32_t kind, uint32_t child);
+extern uint32_t bevy_rs_relation_parent(BridgeWorld *world, uint32_t kind, uint32_t child);
+extern int32_t bevy_rs_relation_count(BridgeWorld *world, uint32_t kind, uint32_t parent);
+extern bool bevy_rs_relation_fill(BridgeWorld *world, uint32_t kind, uint32_t parent, uint32_t *out, size_t len);
 extern uint32_t bevy_rs_component_insert(
     BridgeWorld *world,
     uint32_t entity,
@@ -146,6 +153,42 @@ HL_PRIM bool HL_NAME(despawn)(bevy_world *world, int entity) {
         && bevy_rs_despawn(world->rust, (uint32_t)entity);
 }
 
+HL_PRIM int HL_NAME(relation_register)(bevy_world *world, vstring *name) {
+    if (world == NULL || world->rust == NULL || name == NULL) return -1;
+    return bevy_rs_relation_register(world->rust, hl_to_utf8(name->bytes));
+}
+
+HL_PRIM bool HL_NAME(relation_bind)(bevy_world *world, int kind, int bridge_id) {
+    return world != NULL && world->rust != NULL && kind >= 0 && bridge_id >= 0
+        && bevy_rs_relation_bind(world->rust, (uint32_t)kind, (uint32_t)bridge_id);
+}
+
+HL_PRIM bool HL_NAME(relation_set)(bevy_world *world, int kind, int child, int parent) {
+    return world != NULL && world->rust != NULL && kind >= 0
+        && bevy_rs_relation_set(world->rust, (uint32_t)kind, (uint32_t)child, (uint32_t)parent);
+}
+
+HL_PRIM bool HL_NAME(relation_remove)(bevy_world *world, int kind, int child) {
+    return world != NULL && world->rust != NULL && kind >= 0
+        && bevy_rs_relation_remove(world->rust, (uint32_t)kind, (uint32_t)child);
+}
+
+HL_PRIM int HL_NAME(relation_parent)(bevy_world *world, int kind, int child) {
+    return world == NULL || world->rust == NULL || kind < 0 ? -1
+        : (int)bevy_rs_relation_parent(world->rust, (uint32_t)kind, (uint32_t)child);
+}
+
+HL_PRIM int HL_NAME(relation_count)(bevy_world *world, int kind, int parent) {
+    return world == NULL || world->rust == NULL || kind < 0 ? -1
+        : bevy_rs_relation_count(world->rust, (uint32_t)kind, (uint32_t)parent);
+}
+
+HL_PRIM bool HL_NAME(relation_fill)(bevy_world *world, int kind, int parent, varray *out) {
+    return world != NULL && world->rust != NULL && kind >= 0 && out != NULL
+        && bevy_rs_relation_fill(world->rust, (uint32_t)kind, (uint32_t)parent,
+            (uint32_t *)hl_aptr(out, int), (size_t)out->size);
+}
+
 HL_PRIM int HL_NAME(component_insert)(
     bevy_world *world,
     int entity,
@@ -275,6 +318,13 @@ DEFINE_PRIM(_I32, spawn, _BEVY_WORLD);
 DEFINE_PRIM(_BOOL, entity_exists, _BEVY_WORLD _I32);
 DEFINE_PRIM(_I32, entity_generation, _BEVY_WORLD _I32);
 DEFINE_PRIM(_BOOL, despawn, _BEVY_WORLD _I32);
+DEFINE_PRIM(_I32, relation_register, _BEVY_WORLD _STRING);
+DEFINE_PRIM(_BOOL, relation_bind, _BEVY_WORLD _I32 _I32);
+DEFINE_PRIM(_BOOL, relation_set, _BEVY_WORLD _I32 _I32 _I32);
+DEFINE_PRIM(_BOOL, relation_remove, _BEVY_WORLD _I32 _I32);
+DEFINE_PRIM(_I32, relation_parent, _BEVY_WORLD _I32 _I32);
+DEFINE_PRIM(_I32, relation_count, _BEVY_WORLD _I32 _I32);
+DEFINE_PRIM(_BOOL, relation_fill, _BEVY_WORLD _I32 _I32 _ARR);
 DEFINE_PRIM(_I32, component_insert, _BEVY_WORLD _I32 _I32 _DYN _BOOL);
 DEFINE_PRIM(_DYN, component_get, _BEVY_WORLD _I32 _I32);
 DEFINE_PRIM(_BOOL, component_has, _BEVY_WORLD _I32 _I32);
