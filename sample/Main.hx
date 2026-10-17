@@ -13,6 +13,7 @@ class Main {
 		final slot = relationWorld.spawn();
 		final secondSlot = relationWorld.spawn();
 		if (relationWorld.related(inventory, ItemSlotParent).length != 0
+			|| relationWorld.relatedCount(inventory, ItemSlotParent) != 0
 			|| relationWorld.parentOf(slot, ItemSlotParent) != null)
 			throw "Empty relationship was not empty";
 		relationWorld.add(slot, new ItemSlotParent(inventory));
@@ -22,6 +23,8 @@ class Main {
 		if (relationWorld.parentOf(slot, ItemSlotParent) != inventory
 			|| relationWorld.get(slot, ItemSlotParent).target != inventory
 			|| slotQuery.length != 2
+			|| relationWorld.relatedCount(inventory, ItemSlotParent) != 2
+			|| relationWorld.relatedCount(inventory, BelongingParent) != 1
 			|| relationWorld.related(inventory, ItemSlotParent).join(",") != [slot, secondSlot].join(",")
 			|| relationWorld.related(inventory, BelongingParent).join(",") != [slot].join(","))
 			throw "Relationship link or independent kind failed";
@@ -37,7 +40,9 @@ class Main {
 			throw "Duplicate relationship add changed parent";
 		#end
 		relationWorld.replace(slot, new ItemSlotParent(otherInventory));
-		if (relationWorld.related(inventory, ItemSlotParent).join(",") != [secondSlot].join(",")
+		if (relationWorld.relatedCount(inventory, ItemSlotParent) != 1
+			|| relationWorld.relatedCount(otherInventory, ItemSlotParent) != 1
+			|| relationWorld.related(inventory, ItemSlotParent).join(",") != [secondSlot].join(",")
 			|| relationWorld.related(otherInventory, ItemSlotParent).join(",") != [slot].join(","))
 			throw "Immediate reparent failed";
 		slotQuery.componentStorages[0].replace(slot, new ItemSlotParent(inventory));
@@ -56,6 +61,7 @@ class Main {
 		if (!relationWorld.remove(slot, ItemSlotParent)
 			|| relationWorld.remove(slot, ItemSlotParent)
 			|| relationWorld.parentOf(slot, ItemSlotParent) != null
+			|| relationWorld.relatedCount(otherInventory, ItemSlotParent) != 0
 			|| relationWorld.related(otherInventory, ItemSlotParent).length != 0)
 			throw "Relationship unlink failed";
 		relationWorld.add(slot, new ItemSlotParent(inventory));
@@ -70,7 +76,8 @@ class Main {
 			throw "Parent despawn did not detach live children";
 		relationWorld.add(slot, new ItemSlotParent(otherInventory));
 		relationWorld.despawn(slot);
-		if (relationWorld.related(otherInventory, ItemSlotParent).length != 0)
+		if (relationWorld.relatedCount(otherInventory, ItemSlotParent) != 0
+			|| relationWorld.related(otherInventory, ItemSlotParent).length != 0)
 			throw "Child despawn left stale target entry";
 		var invalidLinkRejected = false;
 		try relationWorld.add(secondSlot, new ItemSlotParent(inventory))

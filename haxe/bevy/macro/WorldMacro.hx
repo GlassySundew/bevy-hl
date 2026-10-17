@@ -18,6 +18,11 @@ class WorldMacro {
         return macro $world.relatedDynamic($parent, $v{name});
     }
 
+    public static function relatedCount(world:Expr, parent:Expr, kind:Expr):Expr {
+        final name = relationshipName(kind);
+        return macro $world.relatedCountDynamic($parent, $v{name});
+    }
+
     static function relationshipName(expr:Expr):String {
         final printed = fieldChain(expr);
         if (printed == null) Context.error("Expected a relationship type", expr.pos);

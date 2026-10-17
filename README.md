@@ -163,6 +163,7 @@ world.remove(slot, ItemSlotParent);                        // unlink immediately
 
 final parent = world.get(slot, ItemSlotParent)?.target;
 final slots:Array<bevy.Entity> = world.related(inventory, ItemSlotParent);
+final slotCount:Int = world.relatedCount(inventory, ItemSlotParent);
 ```
 
 The source remains a regular queryable Haxe component. Bevy stores a separate
@@ -170,6 +171,7 @@ native source component and reverse target collection for each relationship
 type. The bridge keeps both sides synchronized during add, replace, remove, and
 despawn. `related` returns a fresh snapshot; changing it cannot change the
 relationship. Parent despawn detaches children but does not despawn them.
+`relatedCount` reads the native reverse collection size without creating a list.
 Invalid or self targets are rejected. Change a link by replacing its component;
 do not mutate the component object through reflection or unsafe code.
 
