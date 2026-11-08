@@ -9,15 +9,22 @@ find_program(CARGO_EXECUTABLE cargo
 )
 
 set(RUST_TARGET_DIR "${CMAKE_CURRENT_LIST_DIR}/target")
-if(WIN32)
-    set(RUST_LIBRARY "${RUST_TARGET_DIR}/release/bevy_hashlink_native.lib")
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(RUST_PROFILE_DIR "debug")
+    set(RUST_BUILD_FLAGS "")
 else()
-    set(RUST_LIBRARY "${RUST_TARGET_DIR}/release/libbevy_hashlink_native.a")
+    set(RUST_PROFILE_DIR "release")
+    set(RUST_BUILD_FLAGS "--release")
+endif()
+if(WIN32)
+    set(RUST_LIBRARY "${RUST_TARGET_DIR}/${RUST_PROFILE_DIR}/bevy_hashlink_native.lib")
+else()
+    set(RUST_LIBRARY "${RUST_TARGET_DIR}/${RUST_PROFILE_DIR}/libbevy_hashlink_native.a")
 endif()
 
 add_custom_command(
     OUTPUT "${RUST_LIBRARY}"
-    COMMAND "${CARGO_EXECUTABLE}" build --manifest-path "${CMAKE_CURRENT_LIST_DIR}/Cargo.toml" --release
+    COMMAND "${CARGO_EXECUTABLE}" build --manifest-path "${CMAKE_CURRENT_LIST_DIR}/Cargo.toml" ${RUST_BUILD_FLAGS}
     WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"
     DEPENDS
         "${CMAKE_CURRENT_LIST_DIR}/Cargo.toml"
@@ -44,7 +51,11 @@ if(MSVC)
         advapi32 bcrypt ntdll userenv ws2_32
     )
 else()
-    find_library(HASHLINK_LIBRARY NAMES hl libhl PATHS "${HASHLINK_DIR}" REQUIRED)
+    find_library(HASHLINK_LIBRARY NAMES hl libhl
+        HINTS ENV LD_LIBRARY_PATH
+        PATHS "${HASHLINK_DIR}"
+        REQUIRED
+    )
     target_link_libraries(bevy.hdll PRIVATE "${RUST_LIBRARY}" "${HASHLINK_LIBRARY}" pthread dl m)
     target_link_options(bevy.hdll PRIVATE "-Wl,--no-undefined")
 endif()
@@ -55,6 +66,7 @@ set_target_properties(bevy.hdll PROPERTIES
     SUFFIX ".hdll"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
 install(TARGETS bevy.hdll DESTINATION bin)

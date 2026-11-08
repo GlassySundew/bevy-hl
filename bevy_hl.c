@@ -10,6 +10,7 @@ typedef struct BridgeQuery BridgeQuery;
 extern uint32_t bevy_rs_bridge_version(void);
 extern BridgeWorld *bevy_rs_world_new(void);
 extern void bevy_rs_world_free(BridgeWorld *world);
+extern void bevy_rs_world_clear_trackers(BridgeWorld *world);
 extern int32_t bevy_rs_component_register(BridgeWorld *world, uint32_t bridge_id, const char *name, bool sparse);
 extern uint32_t bevy_rs_spawn(BridgeWorld *world);
 extern bool bevy_rs_entity_exists(BridgeWorld *world, uint32_t entity);
@@ -115,6 +116,12 @@ HL_PRIM bevy_world *HL_NAME(world_new)(void) {
 
 HL_PRIM void HL_NAME(world_close)(bevy_world *world) {
     bevy_world_finalize(world);
+}
+
+HL_PRIM void HL_NAME(world_clear_trackers)(bevy_world *world) {
+    if (world != NULL && world->rust != NULL) {
+        bevy_rs_world_clear_trackers(world->rust);
+    }
 }
 
 HL_PRIM int HL_NAME(component_register)(bevy_world *world, int bridge_id, vstring *name, bool sparse) {
@@ -313,6 +320,7 @@ HL_PRIM int HL_NAME(query_entity_at)(bevy_query *query, int index) {
 DEFINE_PRIM(_I32, bridge_version, _NO_ARG);
 DEFINE_PRIM(_BEVY_WORLD, world_new, _NO_ARG);
 DEFINE_PRIM(_VOID, world_close, _BEVY_WORLD);
+DEFINE_PRIM(_VOID, world_clear_trackers, _BEVY_WORLD);
 DEFINE_PRIM(_I32, component_register, _BEVY_WORLD _I32 _STRING _BOOL);
 DEFINE_PRIM(_I32, spawn, _BEVY_WORLD);
 DEFINE_PRIM(_BOOL, entity_exists, _BEVY_WORLD _I32);

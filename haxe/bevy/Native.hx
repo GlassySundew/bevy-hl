@@ -35,6 +35,8 @@ class Native {
 
 	public static function world_close( world : NativeWorld ) : Void {}
 
+	public static function world_clear_trackers( world : NativeWorld ) : Void {}
+
 	public static function component_register(
 		world : NativeWorld,
 		bridgeId : Int,

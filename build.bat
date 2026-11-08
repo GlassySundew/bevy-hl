@@ -3,9 +3,17 @@ setlocal
 
 set "SCRIPT_DIR=%~dp0"
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
+set "BUILD_TYPE=Release"
+if /I "%~1"=="debug" set "BUILD_TYPE=Debug"
+if /I not "%~1"=="debug" if not "%~1"=="" if /I not "%~1"=="release" (
+    echo Usage: build.bat [debug^|release]
+    exit /b 1
+)
 set "BUILD_DIR=%SCRIPT_DIR%\build-nmake"
+if /I "%BUILD_TYPE%"=="Debug" set "BUILD_DIR=%SCRIPT_DIR%\build-nmake-debug"
 set "HDLL=%BUILD_DIR%\bin\bevy.hdll"
-set "RUNTIME_DIR=%SCRIPT_DIR%\build-win\bin\Release"
+set "PDB=%BUILD_DIR%\bin\bevy.pdb"
+set "RUNTIME_DIR=%SCRIPT_DIR%\build-win\bin\%BUILD_TYPE%"
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 
 if not exist "%VSWHERE%" (
@@ -20,16 +28,24 @@ if not defined VS_INSTALL (
 call "%VS_INSTALL%\VC\Auxiliary\Build\vcvars64.bat" >nul
 if errorlevel 1 exit /b %errorlevel%
 
-cmake -S "%SCRIPT_DIR%" -B "%BUILD_DIR%" -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake -S "%SCRIPT_DIR%" -B "%BUILD_DIR%" -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=%BUILD_TYPE%
 if errorlevel 1 exit /b %errorlevel%
 
-cmake --build "%BUILD_DIR%" --config Release --target bevy.hdll
+cmake --build "%BUILD_DIR%" --config %BUILD_TYPE% --target bevy.hdll
 if errorlevel 1 exit /b %errorlevel%
 
 if not exist "%RUNTIME_DIR%" mkdir "%RUNTIME_DIR%"
 if errorlevel 1 exit /b %errorlevel%
+if /I "%BUILD_TYPE%"=="Debug" if not exist "%PDB%" (
+    echo Missing debug symbols: %PDB%
+    exit /b 1
+)
 copy /Y "%HDLL%" "%RUNTIME_DIR%\bevy.hdll" >nul
 if errorlevel 1 exit /b %errorlevel%
+if /I "%BUILD_TYPE%"=="Debug" (
+    copy /Y "%PDB%" "%RUNTIME_DIR%\bevy.pdb" >nul
+    if errorlevel 1 exit /b 1
+)
 
 echo.
 echo Built bevy.hdll in:

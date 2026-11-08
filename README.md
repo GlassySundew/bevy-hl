@@ -101,7 +101,7 @@ component operations structurally change the world.
 
 ## Build and run
 
-Requirements for the checked-in Windows setup:
+Requirements for Windows:
 
 - HashLink source/build
 - Haxe on `PATH`
@@ -115,6 +115,25 @@ Run:
 build.bat
 sample\run.bat
 ```
+
+For a Windows build with native debug symbols, run `build.bat debug`. This builds
+both the C shim and Rust core in Debug mode and writes `bevy.hdll` and its
+matching `bevy.pdb` to `build-win\bin\Debug`. Use that exact DLL in the server
+process. Add `build-win\bin\Debug` to WPA's symbol search path for the matching
+PDB. `build.bat` without an argument still builds Release into
+`build-win\bin\Release`.
+
+On Linux, build HashLink's shared library first, then build the bridge:
+
+```sh
+make -C ../.. libhl.so
+export LD_LIBRARY_PATH="$PWD/../..${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+bash build.sh
+```
+
+The Linux output is `build-linux/bin/bevy.hdll`. Linux requires CMake 3.20+,
+a C compiler, Cargo, and Rust 1.95.0. CMake searches `LD_LIBRARY_PATH` for
+`libhl.so`; an installed HashLink library works too.
 
 The sample runner builds `bevy.hdll`, compiles `sample.hxml`, copies the native
 library beside the bytecode for execution, and removes that copy afterwards.

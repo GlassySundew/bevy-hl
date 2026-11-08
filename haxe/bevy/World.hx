@@ -51,11 +51,15 @@ class World {
 		final elapsed = dt == null ? now - lastUpdate : dt;
 		lastUpdate = now;
 		updateErrors.resize( 0 );
-		try activeSystems.__update__( Math.max( 0, elapsed ) ) catch( error : haxe.Exception ) {
-			eventBus.advanceTick();
+		var updateError : Null<haxe.Exception> = null;
+		try activeSystems.__update__( Math.max( 0, elapsed ) )
+		catch( error : haxe.Exception ) updateError = error;
+		try eventBus.advanceTick() catch( error : haxe.Exception ) {
+			Native.world_clear_trackers( nativeHandle );
 			throw error;
 		}
-		eventBus.advanceTick();
+		Native.world_clear_trackers( nativeHandle );
+		if ( updateError != null ) throw updateError;
 	}
 
 	@:allow( bevy.SystemList )

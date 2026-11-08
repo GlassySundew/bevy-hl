@@ -169,6 +169,13 @@ pub unsafe extern "C" fn bevy_rs_world_free(world: *mut BridgeWorld) {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn bevy_rs_world_clear_trackers(world: *mut BridgeWorld) {
+    if let Some(world) = world_mut(world) {
+        world.world.clear_trackers();
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn bevy_rs_component_register(
     world: *mut BridgeWorld,
     bridge_id: u32,
