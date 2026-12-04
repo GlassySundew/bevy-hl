@@ -3,10 +3,11 @@ setlocal
 
 set "SCRIPT_DIR=%~dp0"
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
+if /I "%~1"=="wasm" goto :build_wasm
 set "BUILD_TYPE=Release"
 if /I "%~1"=="debug" set "BUILD_TYPE=Debug"
 if /I not "%~1"=="debug" if not "%~1"=="" if /I not "%~1"=="release" (
-    echo Usage: build.bat [debug^|release]
+    echo Usage: build.bat [debug^|release^|wasm]
     exit /b 1
 )
 set "BUILD_DIR=%SCRIPT_DIR%\build-nmake"
@@ -50,4 +51,15 @@ if /I "%BUILD_TYPE%"=="Debug" (
 echo.
 echo Built bevy.hdll in:
 echo   %RUNTIME_DIR%
+
+exit /b 0
+
+:build_wasm
+rustup component add rust-src --toolchain nightly
+if errorlevel 1 exit /b %errorlevel%
+set "RUSTFLAGS=%RUSTFLAGS% -C target-feature=+atomics,+bulk-memory,+mutable-globals"
+cargo +nightly -Z build-std=std,panic_abort build --manifest-path "%SCRIPT_DIR%\Cargo.toml" --target wasm32-unknown-emscripten --release
+if errorlevel 1 exit /b %errorlevel%
+echo Built WebAssembly archive in:
+echo   %SCRIPT_DIR%\target\wasm32-unknown-emscripten\release\libbevy_hashlink_native.a
 
