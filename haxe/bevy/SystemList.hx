@@ -10,6 +10,7 @@ class SystemList extends System {
 	public var paused( get, set ) : Bool;
 
 	final systems : Array<System> = [];
+	var relativeOrder : Null<Array<System>>;
 
 	public function new( world : World, ?name : String = "SystemList", ?clock : Clock, ?priority : Int = 0 ) {
 
@@ -92,8 +93,12 @@ class SystemList extends System {
 		super.__update__( dt );
 
 		clock.addTime( dt );
-		for ( step in clock ) {
-			for ( system in systems ) {
+		final relative = world.systemSortMode == Relative;
+		while ( clock.hasNext() ) {
+			final order = relative ? getRelativeOrder() : systems;
+			final step = clock.next();
+			for ( system in order ) {
+				if ( relative && system.parent != this ) continue;
 				try {
 					system.__update__( step );
 				} catch ( error : haxe.Exception ) {
@@ -116,18 +121,22 @@ class SystemList extends System {
 		if ( system.parent != null )
 			system.parent.remove( system, SystemStopReason.Reparented );
 
-		final index = Lambda.findIndex( systems, existing -> existing.priority < system.priority );
+		final index = world.systemSortMode == Priority
+			? Lambda.findIndex( systems, existing -> existing.priority < system.priority )
+			: -1;
 		if ( index < 0 )
 			systems.push( system );
 		else
 			systems.insert( index, system );
 		system.parent = this;
+		invalidateRelativeOrder();
 		if ( active ) {
 			try {
 				system.__activate__();
 			} catch ( error : Dynamic ) {
 				systems.remove( system );
 				system.parent = null;
+				invalidateRelativeOrder();
 				throw error;
 			}
 		}
@@ -137,15 +146,74 @@ class SystemList extends System {
 	@:allow( bevy.System )
 	function recalculateOrder( system : System ) : Void {
 
+		if ( world.systemSortMode != Priority ) return;
 		if ( systems.remove( system ) ) {
 			system.parent = null;
 			add( system );
 		}
 	}
 
+	@:allow( bevy.System )
+	function invalidateRelativeOrder() : Void {
+		relativeOrder = null;
+	}
+
+	function getRelativeOrder() : Array<System> {
+		if ( relativeOrder == null )
+			relativeOrder = sortRelativeOrder();
+		return relativeOrder;
+	}
+
+	function sortRelativeOrder() : Array<System> {
+		final classes : Map<String, Array<Int>> = [];
+		final names = systems.map( system -> Type.getClassName( Type.getClass( system ) ) );
+		for ( index => className in names ) {
+			var instances = classes.get( className );
+			if ( instances == null ) {
+				instances = [];
+				classes.set( className, instances );
+			}
+			instances.push( index );
+		}
+
+		final outgoing : Array<Array<Int>> = [for ( _ in systems ) []];
+		final incoming = [for ( _ in systems ) 0];
+		for ( index => system in systems ) {
+			for ( order in system.__updateOrder__() ) {
+				final target = switch order {
+					case Before( type ) | After( type ): type;
+				};
+				final instances = classes.get( Type.getClassName( target ) );
+				if ( instances == null ) continue;
+				final before = order.match( Before( _ ) );
+				for ( other in instances ) {
+					final source = before ? index : other;
+					final destination = before ? other : index;
+					outgoing[source].push( destination );
+					incoming[destination]++;
+				}
+			}
+		}
+
+		final result = [];
+		for ( _ in systems ) {
+			// Break ties between runnable systems by attachment order.
+			final next = incoming.indexOf( 0 );
+			if ( next < 0 ) {
+				final blocked = [for ( index => count in incoming ) if ( count > 0 ) names[index]];
+				throw 'Relative system order cycle in "$name". Blocked systems: ${blocked.join( ", " )}';
+			}
+			incoming[next] = -1;
+			result.push( systems[next] );
+			for ( dependent in outgoing[next] ) incoming[dependent]--;
+		}
+		return result;
+	}
+
 	public function remove( system : System, ?reason : SystemStopReason = Removed ) : SystemList {
 
 		if ( systems.remove( system ) ) {
+			invalidateRelativeOrder();
 
 			var failure : Null<haxe.Exception> = null;
 			try system.__deactivate__( reason ) catch ( error : haxe.Exception )

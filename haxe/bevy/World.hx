@@ -11,6 +11,7 @@ import bevy.macro.ResourceMacro;
 class World {
 
 	public final activeSystems : SystemList;
+	public final systemSortMode : SystemSortMode;
 	public final resources : ResourceStore;
 	public final updateErrors : Array<SystemExecutionError> = [];
 
@@ -29,8 +30,9 @@ class World {
 
 	var closed : Bool = false;
 
-	public function new() {
+	public function new( ?systemSortMode : SystemSortMode = Priority ) {
 
+		this.systemSortMode = systemSortMode;
 		nativeHandle = Native.world_new();
 		if ( nativeHandle == null )
 			throw "Could not create Bevy world";

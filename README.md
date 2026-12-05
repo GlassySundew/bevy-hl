@@ -256,8 +256,9 @@ Listener parameters are interpreted as follows:
 - Required component arguments form the query.
 - Optional component arguments are fetched without becoming query requirements.
 - `@:exclude(ComponentA, ComponentB)` adds negative query filters.
-- Class-level `@:priority(expression)` controls ordering within a list; higher
-  priorities run first and equal priorities retain insertion order.
+- In the default `Priority` mode, class-level `@:priority(expression)` or a
+  constructor priority controls ordering within a list. Higher priorities run
+  first and equal priorities retain insertion order.
 
 Systems may be grouped into nested `SystemList` values, each list owns a clock.:
 
@@ -272,6 +273,40 @@ For rate-based configuration, `SystemList.atRate(world, 3, "Regen")` creates a
 three-ticks-per-second list, and `clock.setRate(3)` changes an existing clock.
 Clocks retain fractional leftover time, can tick multiple times to catch up,
 and expose `paused`, `timeScale`, `maxTime`, and `maxTickLength` controls.
+
+### Relative update order
+
+Create a world with `new bevy.World(bevy.SystemSortMode.Relative)` to use relative
+ordering in all of its lists. Class-level metadata and per-instance calls can be
+combined. Each metadata entry takes one system class and can be repeated.
+
+```haxe
+@:updateAfter(InputSystem)
+@:updateBefore(RenderSystem)
+class MovementSystem extends bevy.System {
+    // Update listeners
+}
+
+final world = new bevy.World(bevy.SystemSortMode.Relative);
+world.activeSystems
+    .add(new RenderSystem(world))
+    .add(new MovementSystem(world))
+    .add(relationBuild.updateBefore(MovementSystem))
+    .add(new InputSystem(world));
+```
+
+Each constraint applies to all instances of the exact target class in the same
+list. A target in another list has no effect. A missing target has no effect
+until it is attached to that list. Among systems ready to run, the list picks
+the earliest attached. Numeric priorities have no effect in relative mode.
+
+`updateBefore` and `updateAfter` add constraints to one instance, including
+instances with custom constructors. Attachments, removals, and new constraints
+are reflected when that list starts its next update step. A cycle is reported
+before that list updates any child in the step. Root cycles throw from
+`world.update()`. Cycles in nested lists appear in `world.updateErrors`.
+Relative ordering applies to update steps. Lifecycle and list iteration use
+attachment order.
 
 ## Typed events
 

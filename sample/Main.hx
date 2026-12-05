@@ -6,6 +6,7 @@ import bevy.World;
 class Main {
     static function main() {
         trace('Bevy HashLink bridge ABI ${Native.bridge_version()}');
+        SystemOrderingSample.run();
 
 		final relationWorld = new World();
 		final inventory = relationWorld.spawn();

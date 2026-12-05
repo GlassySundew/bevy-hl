@@ -22,6 +22,7 @@ class System {
 	public var resourceTypes( get, never ) : Array<String>;
 	@:noCompletion final __eventSubscriptions : Array<IEventSubscription> = [];
 	@:noCompletion final __lifecycleSubscriptions : Array<SystemLifecycleSubscription> = [];
+	var instanceOrder : Null<Array<SystemOrder>>;
 	var eventHandlersConfigured : Bool = false;
 
 	public function new( world : World, ?priority : Int ) {
@@ -137,6 +138,32 @@ class System {
 	function __getDefaultPriority__() : Int {
 
 		return 0;
+	}
+
+	/** In relative mode, run this instance before siblings of the given class. */
+	public function updateBefore( type : Class<System> ) : System {
+		return addUpdateOrder( type, Before( type ) );
+	}
+
+	/** In relative mode, run this instance after siblings of the given class. */
+	public function updateAfter( type : Class<System> ) : System {
+		return addUpdateOrder( type, After( type ) );
+	}
+
+	function addUpdateOrder( type : Class<System>, order : SystemOrder ) : System {
+		if ( type == null ) throw "Update order requires a system class";
+		if ( instanceOrder == null ) instanceOrder = [];
+		instanceOrder.push( order );
+		if ( parent != null ) parent.invalidateRelativeOrder();
+		return this;
+	}
+
+	function __defaultUpdateOrder__() : Array<SystemOrder> return [];
+
+	@:allow( bevy.SystemList )
+	function __updateOrder__() : Array<SystemOrder> {
+		final defaults = __defaultUpdateOrder__();
+		return instanceOrder == null ? defaults : defaults.concat( instanceOrder );
 	}
 
 	public dynamic function onActivate() : Void {}

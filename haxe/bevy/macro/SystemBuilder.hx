@@ -104,7 +104,8 @@ class SystemBuilder {
 			}
 		}
 
-		if ( !Lambda.exists( fields, field -> field.name == "new" ) )
+		if ( local.superClass != null && local.superClass.t.get().module == "bevy.System"
+			&& !Lambda.exists( fields, field -> field.name == "new" ) )
 			fields.push( makeConstructor() );
 
 		final queryBindings = makeQueryBindings( local, listeners );
@@ -122,6 +123,9 @@ class SystemBuilder {
 				Context.error( "@:priority expects one Int expression", priority.pos );
 			fields.push( makeDefaultPriority( priority.params[0] ) );
 		}
+
+		final updateOrder = makeUpdateOrder( local.meta.get() );
+		if ( updateOrder != null ) fields.push( updateOrder );
 
 		fields.push( makeUpdate( listeners, queryBindings ) );
 		if ( eventListeners.length > 0 )
@@ -289,6 +293,27 @@ class SystemBuilder {
 	static function makeDefaultPriority( value : Expr ) : Field {
 		return( macro class GeneratedSystemPriority {
 			override function __getDefaultPriority__() : Int return $value;
+		} ).fields[0];
+	}
+
+	static function makeUpdateOrder( entries : Metadata ) : Null<Field> {
+		final constraints : Array<Expr> = [];
+		for ( entry in entries ) {
+			switch ( entry.name ) {
+				case ":updateBefore", ":updateAfter":
+					if ( entry.params.length != 1 )
+						Context.error( '@${entry.name} expects one system class', entry.pos );
+					final target = entry.params[0];
+					constraints.push( entry.name == ":updateBefore"
+						? macro bevy.SystemOrder.Before( $target )
+						: macro bevy.SystemOrder.After( $target ) );
+				default:
+			}
+		}
+		if ( constraints.length == 0 ) return null;
+		return( macro class GeneratedSystemOrder {
+			override function __defaultUpdateOrder__() : Array<bevy.SystemOrder>
+				return super.__defaultUpdateOrder__().concat( [$a{constraints}] );
 		} ).fields[0];
 	}
 
