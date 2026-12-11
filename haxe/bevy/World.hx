@@ -209,6 +209,19 @@ class World {
 		return Native.despawn( nativeHandle, entity.handle );
 	}
 
+	/** Despawns a fresh snapshot of query matches and returns the number removed. */
+	public function despawnQuery( query : QueryBase ) : Int {
+
+		ensureOpen();
+		if ( query.world != this )
+			throw "Cannot despawn entities using a query from another world";
+		var removed = 0;
+		for ( entity in query.entities ) {
+			if ( despawn( entity ) ) removed++;
+		}
+		return removed;
+	}
+
 	function relationshipKind( name : String ) : Int {
 		ensureOpen();
 		final cached = relationshipKinds.get( name );

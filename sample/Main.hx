@@ -85,6 +85,23 @@ class Main {
 		catch (_:haxe.Exception) invalidLinkRejected = true;
 		if (!invalidLinkRejected || relationWorld.parentOf(secondSlot, ItemSlotParent) != null)
 			throw "Invalid parent was accepted";
+
+		final destroyQuery = relationWorld.getQuery([ItemSlotParent], [Sleeping]);
+		final extraSlot = relationWorld.spawn();
+		final sleepingSlot = relationWorld.spawn();
+		relationWorld.add(secondSlot, new ItemSlotParent(otherInventory));
+		relationWorld.add(extraSlot, new ItemSlotParent(otherInventory));
+		relationWorld.add(sleepingSlot, new ItemSlotParent(otherInventory));
+		relationWorld.add(sleepingSlot, new Sleeping());
+		destroyQuery.deactivate();
+		if (relationWorld.despawnQuery(destroyQuery) != 0)
+			throw "Inactive query despawned entities";
+		destroyQuery.activate();
+		if (relationWorld.despawnQuery(destroyQuery) != 2
+			|| relationWorld.entityExists(secondSlot) || relationWorld.entityExists(extraSlot)
+			|| relationWorld.related(otherInventory, ItemSlotParent).join(",") != [sleepingSlot].join(",")
+			|| relationWorld.despawnQuery(destroyQuery) != 0)
+			throw "Query despawn did not remove exactly the current matches";
 		relationWorld.close();
 
         final chainWorld = new World();

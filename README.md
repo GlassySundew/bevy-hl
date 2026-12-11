@@ -99,6 +99,15 @@ allocating a native cursor. Capture `final snapshot = query.entities` when
 consistency across multiple passes matters. Snapshots are safe to iterate while
 component operations structurally change the world.
 
+Pass a query to `world.despawnQuery` to remove all entities that match when the
+call starts. The query must belong to that world. The call returns the number
+of entities removed, or zero for an inactive query or an empty result.
+
+```haxe
+final destroyQuery = world.getQuery([Position], [Sleeping]);
+final removed = world.despawnQuery(destroyQuery);
+```
+
 ## Build and run
 
 Requirements for Windows:
