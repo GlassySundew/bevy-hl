@@ -12,16 +12,21 @@ import bevy.macro.EventMacro;
 class System {
 
 	public final world : World;
-	public var active( default, null ) : Bool = false;
-	public var lifecycleState( default, null ) : SystemLifecycleState = Inactive;
 	public final lifetime : SystemLifetime;
 	public final deferredQueue : Array<Void -> Void> = [];
+
+	public var active( default, null ) : Bool = false;
+	public var lifecycleState( default, null ) : SystemLifecycleState = Inactive;
 	public var parent( default, null ) : SystemList;
 	public var priority( default, set ) : Int;
 	public var dt( default, null ) : Float = 0;
 	public var resourceTypes( get, never ) : Array<String>;
-	@:noCompletion final __eventSubscriptions : Array<IEventSubscription> = [];
-	@:noCompletion final __lifecycleSubscriptions : Array<SystemLifecycleSubscription> = [];
+
+	@:noCompletion
+	final __eventSubscriptions : Array<IEventSubscription> = [];
+	@:noCompletion
+	final __lifecycleSubscriptions : Array<SystemLifecycleSubscription> = [];
+
 	var instanceOrder : Null<Array<SystemOrder>>;
 	var eventHandlersConfigured : Bool = false;
 
@@ -66,7 +71,7 @@ class System {
 				active = true;
 				lifecycleState = Active;
 				__dispatchLifecycle__( Started );
-			} catch ( exception : haxe.Exception ) {
+			} catch( exception : haxe.Exception ) {
 				__finishDeactivation__( ActivationFailed( exception ), false );
 				throw exception;
 			}
@@ -92,10 +97,10 @@ class System {
 		var firstError : Null<haxe.Exception> = null;
 		for ( subscription in __eventSubscriptions )
 			subscription.deactivate();
-		try onStop( reason ) catch ( error : haxe.Exception )
+		try onStop( reason ) catch( error : haxe.Exception )
 			firstError = error;
 		if ( callLegacyHook ) {
-			try onDeactivate() catch ( error : haxe.Exception ) {
+			try onDeactivate() catch( error : haxe.Exception ) {
 				if ( firstError == null ) firstError = error;
 			}
 		}
@@ -167,8 +172,10 @@ class System {
 	}
 
 	public dynamic function onActivate() : Void {}
+
 	/** Reason-aware deactivation hook. Prefer this over the legacy onDeactivate(). */
 	public dynamic function onStop( reason : SystemStopReason ) : Void {}
+
 	/** Legacy zero-argument hook retained for migration. */
 	public dynamic function onDeactivate() : Void {}
 
@@ -191,7 +198,7 @@ class System {
 		var firstError : Null<haxe.Exception> = null;
 		for ( subscription in __lifecycleSubscriptions.copy() ) {
 			if ( !subscription.subscribed ) continue;
-			try subscription.callback( event ) catch ( error : haxe.Exception ) {
+			try subscription.callback( event ) catch( error : haxe.Exception ) {
 				if ( firstError == null ) firstError = error;
 			}
 		}
@@ -229,9 +236,10 @@ class System {
 	) : ExprOf<Entity> {
 
 		final target = macro __bevyEntity;
-		final operations = [for ( component in components ) WorldMacro.add( macro $ethis.world, target, component )];
+		final operations = [for ( component in components )
+			WorldMacro.add( macro $ethis.world, target, component )];
 		return macro {
-			final __bevyEntity:bevy.Entity = $entity;
+			final __bevyEntity : bevy.Entity = $entity;
 			$b{operations};
 			__bevyEntity;
 		};
@@ -245,9 +253,10 @@ class System {
 	) : ExprOf<Entity> {
 
 		final target = macro __bevyEntity;
-		final operations = [for ( component in components ) WorldMacro.addIfMissing( macro $ethis.world, target, component )];
+		final operations = [for ( component in components )
+			WorldMacro.addIfMissing( macro $ethis.world, target, component )];
 		return macro {
-			final __bevyEntity:bevy.Entity = $entity;
+			final __bevyEntity : bevy.Entity = $entity;
 			$b{operations};
 			__bevyEntity;
 		};
@@ -270,9 +279,10 @@ class System {
 	) : ExprOf<Entity> {
 
 		final target = macro __bevyEntity;
-		final operations = [for ( component in components ) WorldMacro.replace( macro $ethis.world, target, component )];
+		final operations = [for ( component in components )
+			WorldMacro.replace( macro $ethis.world, target, component )];
 		return macro {
-			final __bevyEntity:bevy.Entity = $entity;
+			final __bevyEntity : bevy.Entity = $entity;
 			$b{operations};
 			__bevyEntity;
 		};
@@ -294,9 +304,10 @@ class System {
 	) : ExprOf<Entity> {
 
 		final target = macro __bevyEntity;
-		final operations = [for ( componentType in componentTypes ) WorldMacro.remove( macro $ethis.world, target, componentType )];
+		final operations = [for ( componentType in componentTypes )
+			WorldMacro.remove( macro $ethis.world, target, componentType )];
 		return macro {
-			final __bevyEntity:bevy.Entity = $entity;
+			final __bevyEntity : bevy.Entity = $entity;
 			$b{operations};
 			__bevyEntity;
 		};
