@@ -7,6 +7,7 @@ class Main {
     static function main() {
         trace('Bevy HashLink bridge ABI ${Native.bridge_version()}');
         SystemOrderingSample.run();
+        checkSystemPausing();
 
 		final relationWorld = new World();
 		final inventory = relationWorld.spawn();
@@ -123,14 +124,14 @@ class Main {
 		final lifecycle = new LifecycleSystem( world );
 		final lifecycleEvents : Array<String> = [];
 		final lifecycleSubscription = lifecycle.observeLifecycle( event -> lifecycleEvents.push( Std.string( event ) ) );
-		lifecycle.activate();
-		lifecycle.deactivate();
+		lifecycle.attachTo( world.activeSystems );
+		lifecycle.detach();
 		if ( lifecycle.log.join( "," ) != "activate,stop:Removed,cleanup-second,cleanup-first"
 			|| lifecycleEvents.join( "," ) != "Started,Stopped(Removed)" )
 			throw 'System activation lifetime failed: ${lifecycle.log} / $lifecycleEvents';
 		lifecycleSubscription.unsubscribe();
-		lifecycle.activate();
-		lifecycle.deactivate();
+		lifecycle.attachTo( world.activeSystems );
+		lifecycle.detach();
 		if ( lifecycleEvents.length != 2 || lifecycle.log.length != 8 )
 			throw "Lifecycle scope or subscription persisted incorrectly";
 
@@ -140,18 +141,28 @@ class Main {
 		final nestedLifecycle = new LifecycleSystem( world );
 		firstLifecycleList.add( nestedLifecycle );
 		secondLifecycleList.add( nestedLifecycle );
-		secondLifecycleList.deactivate();
-		firstLifecycleList.deactivate();
+		secondLifecycleList.detach();
+		firstLifecycleList.detach();
 		if ( nestedLifecycle.log.join( "," ) != "activate,stop:Reparented,cleanup-second,cleanup-first,activate,stop:ParentStopped,cleanup-second,cleanup-first"
 			|| nestedLifecycle.lifecycleState != Inactive )
 			throw 'Nested or reparented lifecycle failed: ${nestedLifecycle.log}';
 
 		final failingActivation = new FailingActivationSystem( world );
 		var activationRejected = false;
-		try failingActivation.activate() catch ( _ : haxe.Exception ) activationRejected = true;
-		if ( !activationRejected || failingActivation.active || failingActivation.parent != null
+		try failingActivation.attachTo( world.activeSystems ) catch ( _ : haxe.Exception ) activationRejected = true;
+		if ( !activationRejected || failingActivation.lifecycleState != Inactive || failingActivation.parent != null
 			|| failingActivation.log.join( "," ) != "activation-failed,cleanup" )
 			throw 'Failed activation was not rolled back: ${failingActivation.log}';
+
+		final failingList = new SystemList( world, "FailingList" );
+		final startedChild = new LifecycleSystem( world );
+		failingList.add( startedChild ).add( new FailingActivationSystem( world ) );
+		var listRejected = false;
+		try failingList.attachTo( world.activeSystems ) catch( _ : haxe.Exception ) listRejected = true;
+		if ( !listRejected || failingList.parent != null || failingList.lifecycleState != Inactive
+			|| startedChild.parent != failingList || startedChild.lifecycleState != Inactive
+			|| startedChild.log.join( "," ) != "activate,stop:ParentStopped,cleanup-second,cleanup-first" )
+			throw "Failed list activation did not roll back its started children";
 		final config = new GameConfig( 2.5 );
 		world.insertResource( IGameConfig, config );
         if ( world.resource( IGameConfig ) != config || world.tryResource( IGameConfig ) != config
@@ -161,7 +172,7 @@ class Main {
 		if ( resourceSystem.resourceTypes.length != 1
 			|| resourceSystem.resourceTypes[0] != "IGameConfig" )
 			throw "System resource metadata was not collected";
-		resourceSystem.activate();
+		resourceSystem.attachTo( world.activeSystems );
 		final beforeChainedSpawn = world.activeEntities.length;
 		final chainedSpawn = world.spawn().add(
 			world,
@@ -256,15 +267,15 @@ class Main {
 			throw "Explicit component replacement failed";
         if (movement.priority != 10)
             throw "System macro did not collect class priority metadata";
-        movement.activate();
-        if (!movement.active || movement.parent != world.activeSystems)
+        movement.attachTo( world.activeSystems );
+        if (movement.lifecycleState != Active || movement.parent != world.activeSystems)
             throw "System did not attach to the world";
         world.update(1);
 		if ( resourceSystem.observedSpeed != 2.5 )
 			throw "Automatic system resource injection failed";
-		resourceSystem.deactivate();
-        movement.deactivate();
-        if (movement.updates != 1 || movement.active)
+		resourceSystem.detach();
+        movement.detach();
+        if (movement.updates != 1 || movement.lifecycleState != Inactive)
             throw "System activation lifecycle failed";
 
         final position = world.get(moving, Position);
@@ -299,11 +310,11 @@ class Main {
         final damageEvents = new DamageEventSystem(world);
         pulses.add(damageEvents);
         final immediateDamageEvents = new DamageEventSystem(world);
-        immediateDamageEvents.activate();
+        immediateDamageEvents.attachTo( world.activeSystems );
         final secondDamageEvents = new DamageEventSystem(world);
-        secondDamageEvents.activate();
+        secondDamageEvents.attachTo( world.activeSystems );
         final damageEmitter = new DamageEventEmitterSystem(world);
-        damageEmitter.activate();
+        damageEmitter.attachTo( world.activeSystems );
         world.send(new DamageEvent(7));
         world.update(0.1);
         if (damageEvents.received != 0)
@@ -338,7 +349,7 @@ class Main {
             throw "Independent event reader cursors diverged";
 
         final filteredEvents = new FilteredEventSystem(world);
-        filteredEvents.activate();
+        filteredEvents.attachTo( world.activeSystems );
         final missingPosition = world.spawn();
         final staleEntity = world.spawn();
         final staleHandle = world.makeHandle(staleEntity);
@@ -383,10 +394,10 @@ class Main {
 			throw "Typed resource removal failed";
 		final missingResourceSystem = new ResourceSystem( world );
 		var missingResourceRejected = false;
-		try missingResourceSystem.activate() catch ( error:haxe.Exception ) {
+		try missingResourceSystem.attachTo( world.activeSystems ) catch ( error:haxe.Exception ) {
 			missingResourceRejected = error.message.indexOf( "IGameConfig" ) >= 0;
 		}
-		if ( !missingResourceRejected || missingResourceSystem.active
+		if ( !missingResourceRejected || missingResourceSystem.lifecycleState != Inactive
 			|| missingResourceSystem.parent != null
 			|| world.activeSystems.find( ResourceSystem ) != null )
 			throw "Missing automatic resource did not reject system activation";
@@ -405,7 +416,7 @@ class Main {
 			throw "Late event factory synchronization failed";
 
 		final worldClosingSystem = new LifecycleSystem( world );
-		worldClosingSystem.activate();
+		worldClosingSystem.attachTo( world.activeSystems );
 		world.close();
 		if ( worldClosingSystem.log.join( "," )
 			!= "activate,stop:WorldClosing,cleanup-second,cleanup-first" )
@@ -433,4 +444,50 @@ class Main {
 		lateWorld.close();
         trace("Bridge sample passed");
     }
+
+	static function checkSystemPausing() : Void {
+
+		final world = new World();
+		final list = SystemList.atRate( world, 4 );
+		final pulse = new PulseSystem( world );
+		final events = new DamageEventSystem( world );
+		final lifecycleEvents = [];
+		final subscription = pulse.observeLifecycle( lifecycleEvents.push );
+		pulse.disable();
+		list.add( pulse ).add( events );
+		if ( pulse.parent != list || pulse.lifecycleState != Inactive )
+			throw "A child of a detached list started early";
+
+		list.attachTo( world.activeSystems );
+		world.send( new DamageEvent( 3 ) );
+		world.update( 0.375 );
+		if ( pulse.ticks != 0 || pulse.lifecycleState != Active || !pulse.lifetime.open )
+			throw "A disabled system ran or lost its activation";
+		if ( events.received != 1 )
+			throw "Disabling a system paused its sibling";
+
+		list.disable();
+		world.send( new DamageEvent( 1 ) );
+		world.update( 1 );
+		if ( events.received != 1 || list.clock.time != 0.125 )
+			throw "A disabled list ran its children or advanced its clock";
+
+		list.enable();
+		world.update( 0.125 );
+		if ( pulse.enabled || pulse.ticks != 0 || events.received != 1 )
+			throw "Enabling a list changed local settings or replayed an expired event";
+
+		pulse.enable();
+		world.activeSystems.disable();
+		world.update( 1 );
+		world.activeSystems.enable();
+		world.send( new DamageEvent( 2 ) );
+		world.update( 0.25 );
+		if ( pulse.ticks != 1 || pulse.elapsed != 0.25 || events.received != 2 || events.totalDamage != 5
+			|| lifecycleEvents.length != 1 || !lifecycleEvents[0].match( Started ) )
+			throw "Resuming updates changed lifecycle, timing, or event delivery";
+
+		subscription.unsubscribe();
+		world.close();
+	}
 }

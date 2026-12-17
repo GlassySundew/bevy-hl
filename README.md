@@ -253,10 +253,24 @@ class MovementSystem extends bevy.System {
 }
 
 final movement = new MovementSystem(world);
-movement.activate();              // attaches to world.activeSystems
-world.update(frameDeltaSeconds);  // runs active systems
-movement.deactivate();
+world.activeSystems.add(movement); // or movement.attachTo(world.activeSystems)
+world.update(frameDeltaSeconds);
+movement.disable();
+world.update(frameDeltaSeconds);   // skips movement
+movement.enable();
+movement.detach();                // or world.activeSystems.remove(movement)
 ```
+
+Attaching a system to an active list starts its lifecycle. A child of a detached
+list starts when the list is attached. Moving a system to another list ends its
+current activation and starts a new one if the destination list is active.
+`parent` identifies the containing list, and `lifecycleState` reports its lifecycle.
+
+Systems start with `enabled == true`. Disabling a system skips its scheduled
+updates and event delivery while keeping its activation and resources alive.
+Events still expire at the end of their world tick. Disabling a list suspends
+its entire subtree and freezes its clock. Reenabling the list preserves
+each child's own enabled setting and the list's accumulated time.
 
 Listener parameters are interpreted as follows:
 
@@ -269,7 +283,7 @@ Listener parameters are interpreted as follows:
   constructor priority controls ordering within a list. Higher priorities run
   first and equal priorities retain insertion order.
 
-Systems may be grouped into nested `SystemList` values, each list owns a clock.:
+Systems may be grouped into nested `SystemList` values. Each list owns a clock.
 
 ```haxe
 final anchorUpdates = new bevy.SystemList(world, "LocationAnchorUpdates");
@@ -281,7 +295,7 @@ world.activeSystems.add(anchorUpdates);
 For rate-based configuration, `SystemList.atRate(world, 3, "Regen")` creates a
 three-ticks-per-second list, and `clock.setRate(3)` changes an existing clock.
 Clocks retain fractional leftover time, can tick multiple times to catch up,
-and expose `paused`, `timeScale`, `maxTime`, and `maxTickLength` controls.
+and expose `timeScale`, `maxTime`, and `maxTickLength` controls.
 
 ### Relative update order
 

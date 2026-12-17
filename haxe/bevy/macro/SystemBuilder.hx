@@ -386,7 +386,7 @@ class SystemBuilder {
 			final binding = Lambda.find( bindings, candidate -> candidate.listener == listener );
 			body.push( emitListener( listener, binding ) );
 		}
-		body.push( macro __flushDeferred__() );
+		body.push( macro flushDeferred() );
 
 		final field = ( macro class GeneratedSystemUpdate {
 			override function __update__( dt : Float ) : Void$b{body}
@@ -448,7 +448,7 @@ class SystemBuilder {
 					function() : bevy.IEventChannel
 						return new bevy.EventChannel<$type>()
 				);
-				__addEventSubscription__( new bevy.EventSubscription<$type>(
+				addEventSubscription( new bevy.EventSubscription<$type>(
 					__bevyEventChannel,
 					$callback
 				) );

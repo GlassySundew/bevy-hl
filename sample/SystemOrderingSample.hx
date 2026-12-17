@@ -49,7 +49,7 @@ class SystemOrderingSample {
         if (cycle.indexOf("ActiveSystems") < 0 || cycle.indexOf("OrderCycleA") < 0
             || cycle.indexOf("OrderCycleB") < 0 || log.length != 0)
             throw "Relative ordering failed to diagnose a cycle before running children";
-        cycleB.deactivate();
+        cycleB.detach();
         step(cycleWorld, log, "input,cycle A");
 
         final nestedCycle = new SystemList(cycleWorld, "NestedCycle");

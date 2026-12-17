@@ -20,7 +20,7 @@ class SystemLifecycleSubscription {
 		if ( subscribed ) {
 
 			subscribed = false;
-			owner.__removeLifecycleSubscription__( this );
+			owner.removeLifecycleSubscription( this );
 		}
 	}
 }

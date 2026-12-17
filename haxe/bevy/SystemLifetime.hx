@@ -14,14 +14,16 @@ class SystemLifetime {
 	public function defer( callback : Void -> Void ) : Void {
 
 		if ( !open )
-			throw "System lifetime cleanup can only be registered while its system is activating or active";
+			throw
+				"System lifetime cleanup can only be "
+				+ "registered while its system is activating or active";
 		cleanup.push( callback );
 	}
 
 	/** Registers a value and its cleanup while returning the value unchanged. */
 	public function own<T>( value : T, disposer : T -> Void ) : T {
 
-		defer( () -> disposer( value ) );
+		defer(() -> disposer( value ) );
 		return value;
 	}
 
@@ -44,7 +46,7 @@ class SystemLifetime {
 		while ( cleanup.length > 0 ) {
 
 			final callback = cleanup.pop();
-			try callback() catch ( error : haxe.Exception ) {
+			try callback() catch( error : haxe.Exception ) {
 				if ( firstError == null )
 					firstError = error;
 			}

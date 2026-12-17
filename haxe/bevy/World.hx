@@ -40,7 +40,7 @@ class World {
 		eventBus = new EventBus();
 		resources = new ResourceStore();
 		activeSystems = new SystemList( this, "ActiveSystems" );
-		activeSystems.__activate__();
+		activeSystems.activateLifecycle();
 	}
 
 	inline function get_hasUpdateErrors() : Bool return updateErrors.length > 0;
@@ -54,7 +54,7 @@ class World {
 		lastUpdate = now;
 		updateErrors.resize( 0 );
 		var updateError : Null<haxe.Exception> = null;
-		try activeSystems.__update__( Math.max( 0, elapsed ) )
+		try activeSystems.runScheduledUpdate( Math.max( 0, elapsed ) )
 		catch( error : haxe.Exception ) updateError = error;
 		try eventBus.advanceTick() catch( error : haxe.Exception ) {
 			Native.world_clear_trackers( nativeHandle );
@@ -65,7 +65,7 @@ class World {
 	}
 
 	@:allow( bevy.SystemList )
-	function __reportSystemError__(
+	function reportSystemError(
 		systemList : SystemList,
 		system : System,
 		error : haxe.Exception,
@@ -150,7 +150,7 @@ class World {
 			try activeSystems.removeAll( SystemStopReason.WorldClosing )
 			catch( error : haxe.Exception )
 				lifecycleError = error;
-			try activeSystems.__deactivate__( SystemStopReason.WorldClosing )
+			try activeSystems.deactivateLifecycle( SystemStopReason.WorldClosing )
 			catch( error : haxe.Exception ) {
 				if ( lifecycleError == null ) lifecycleError = error;
 			}

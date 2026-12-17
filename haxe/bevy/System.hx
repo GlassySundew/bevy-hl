@@ -15,9 +15,11 @@ class System {
 	public final lifetime : SystemLifetime;
 	public final deferredQueue : Array<Void -> Void> = [];
 
-	public var active( default, null ) : Bool = false;
 	public var lifecycleState( default, null ) : SystemLifecycleState = Inactive;
-	public var parent( default, null ) : SystemList;
+	public var parent( default, null ) : Null<SystemList>;
+
+	/** This system's local update setting. Disabled ancestors also suspend its updates. */
+	public var enabled( default, null ) : Bool = true;
 	public var priority( default, set ) : Int;
 	public var dt( default, null ) : Float = 0;
 	public var resourceTypes( get, never ) : Array<String>;
@@ -50,70 +52,108 @@ class System {
 
 	@:allow( bevy.SystemList )
 	@:allow( bevy.World )
-	function __activate__() : Void {
+	final function activateLifecycle() : Void {
 
-		if ( !active ) {
+		if ( lifecycleState != Inactive )
+			return;
+		lifecycleState = Activating;
+		try {
 
-			lifecycleState = Activating;
+			startChildren();
 			lifetime.begin();
-			try {
-				__injectResources__();
-				__initializeQueries__();
+			__injectResources__();
+			__initializeQueries__();
 
-				if ( !eventHandlersConfigured ) {
+			if ( !eventHandlersConfigured ) {
 
-					eventHandlersConfigured = true;
-					__registerEventHandlers__();
-				}
-				for ( subscription in __eventSubscriptions )
-					subscription.activate();
-				onActivate();
-				active = true;
-				lifecycleState = Active;
-				__dispatchLifecycle__( Started );
-			} catch( exception : haxe.Exception ) {
-				__finishDeactivation__( ActivationFailed( exception ), false );
-				throw exception;
+				eventHandlersConfigured = true;
+				__registerEventHandlers__();
 			}
+			for ( subscription in __eventSubscriptions )
+				subscription.activate();
+			onActivate();
+		} catch( exception : haxe.Exception ) {
+
+			finalizeDeactivation( ActivationFailed( exception ) );
+			throw exception;
 		}
+		lifecycleState = Active;
+		dispatchLifecycle( Started );
 	}
 
 	@:allow( bevy.SystemList )
 	@:allow( bevy.World )
-	function __deactivate__( ?reason : SystemStopReason = Removed ) : Void {
+	final function deactivateLifecycle( ?reason : SystemStopReason = Removed ) : Void {
 
-		if ( active ) {
-
-			final failure = __finishDeactivation__( reason, true );
-			if ( failure != null )
-				throw failure;
-		}
+		if ( lifecycleState != Active )
+			return;
+		final failure = finalizeDeactivation( reason );
+		if ( failure != null )
+			throw failure;
 	}
 
-	function __finishDeactivation__( reason : SystemStopReason, callLegacyHook : Bool ) : Null<haxe.Exception> {
+	function finalizeDeactivation( reason : SystemStopReason ) : Null<haxe.Exception> {
 
+		final activationFailed = lifecycleState == Activating;
 		lifecycleState = Deactivating;
-		active = false;
-		var firstError : Null<haxe.Exception> = null;
+		var firstError = stopChildren( reason, activationFailed );
+		if ( !lifetime.open ) {
+
+			lifecycleState = Inactive;
+			return firstError;
+		}
 		for ( subscription in __eventSubscriptions )
 			subscription.deactivate();
-		try onStop( reason ) catch( error : haxe.Exception )
-			firstError = error;
-		if ( callLegacyHook ) {
-			try onDeactivate() catch( error : haxe.Exception ) {
-				if ( firstError == null ) firstError = error;
+		try {
+
+			onStop( reason );
+		} catch( error : haxe.Exception ) {
+
+			if ( firstError == null )
+				firstError = error;
+		}
+		if ( !activationFailed ) {
+
+			try {
+
+				onDeactivate();
+			} catch( error : haxe.Exception ) {
+
+				if ( firstError == null )
+					firstError = error;
 			}
 		}
 		final cleanupError = lifetime.close();
 		if ( firstError == null ) firstError = cleanupError;
 		lifecycleState = Inactive;
-		final observerError = __dispatchLifecycle__( Stopped( reason ) );
+		final observerError = dispatchLifecycle( Stopped( reason ) );
 		if ( firstError == null ) firstError = observerError;
 		return firstError;
 	}
 
+	function startChildren() : Void {}
+
+	function stopChildren(
+		reason : SystemStopReason,
+		activationFailed : Bool
+	) : Null<haxe.Exception> {
+
+		return null;
+	}
+
+	function isTransitioning() : Bool {
+
+		return lifecycleState == Activating || lifecycleState == Deactivating;
+	}
+
 	@:allow( bevy.SystemList )
 	@:allow( bevy.World )
+	inline function runScheduledUpdate( dt : Float ) : Void {
+
+		if ( enabled && lifecycleState == Active )
+			__update__( dt );
+	}
+
 	function __update__( dt : Float ) : Void {
 
 		this.dt = dt;
@@ -122,11 +162,17 @@ class System {
 	}
 
 	function __registerEventHandlers__() : Void {}
-	function __injectResources__() : Void {}
-	function __initializeQueries__() : Void {}
-	function __resourceTypeNames__() : Array<String> return [];
 
-	function __flushDeferred__() : Void {
+	function __injectResources__() : Void {}
+
+	function __initializeQueries__() : Void {}
+
+	function __resourceTypeNames__() : Array<String> {
+
+		return [];
+	}
+
+	function flushDeferred() : Void {
 
 		while ( deferredQueue.length > 0 ) {
 			final callback = deferredQueue.shift();
@@ -135,7 +181,7 @@ class System {
 	}
 
 	@:noCompletion
-	function __addEventSubscription__( subscription : IEventSubscription ) : Void {
+	function addEventSubscription( subscription : IEventSubscription ) : Void {
 
 		__eventSubscriptions.push( subscription );
 	}
@@ -159,14 +205,16 @@ class System {
 		if ( type == null ) throw "Update order requires a system class";
 		if ( instanceOrder == null ) instanceOrder = [];
 		instanceOrder.push( order );
-		if ( parent != null ) parent.invalidateRelativeOrder();
+		if ( parent != null )
+			parent.invalidateUpdateOrder();
 		return this;
 	}
 
 	function __defaultUpdateOrder__() : Array<SystemOrder> return [];
 
 	@:allow( bevy.SystemList )
-	function __updateOrder__() : Array<SystemOrder> {
+	function getUpdateConstraints() : Array<SystemOrder> {
+
 		final defaults = __defaultUpdateOrder__();
 		return instanceOrder == null ? defaults : defaults.concat( instanceOrder );
 	}
@@ -188,12 +236,12 @@ class System {
 	}
 
 	@:allow( bevy.SystemLifecycleSubscription )
-	function __removeLifecycleSubscription__( subscription : SystemLifecycleSubscription ) : Void {
+	function removeLifecycleSubscription( subscription : SystemLifecycleSubscription ) : Void {
 
 		__lifecycleSubscriptions.remove( subscription );
 	}
 
-	function __dispatchLifecycle__( event : SystemLifecycleEvent ) : Null<haxe.Exception> {
+	function dispatchLifecycle( event : SystemLifecycleEvent ) : Null<haxe.Exception> {
 
 		var firstError : Null<haxe.Exception> = null;
 		for ( subscription in __lifecycleSubscriptions.copy() ) {
@@ -322,15 +370,29 @@ class System {
 		return EventMacro.send( macro $ethis.world, event, tickOffset );
 	}
 
-	public inline function activate() : Void {
+	/** Attaches to a list and starts the system if the list is active or starting. */
+	public inline function attachTo( parent : SystemList ) : Void {
 
-		world.activeSystems.add( this );
+		parent.add( this );
 	}
 
-	public function deactivate() : Void {
+	/** Removes this system from its parent and ends its current activation. */
+	public function detach() : Void {
 
 		if ( parent != null )
 			parent.remove( this );
+	}
+
+	/** Allows updates when this system and its ancestors are running. */
+	public inline function enable() : Void {
+
+		enabled = true;
+	}
+
+	/** Suspends future updates while preserving attachment and the current activation. */
+	public inline function disable() : Void {
+
+		enabled = false;
 	}
 
 	public function toString() : String {
