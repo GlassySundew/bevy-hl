@@ -1,7 +1,6 @@
 //! Bevy ECS core for the HashLink bridge.
 //!
-//! HashLink values remain owned and rooted by `bevy_hl.c`. Bevy stores only
-//! stable root-slot addresses as opaque, pointer-sized dynamic components.
+//! Bevy stores either pointer-free HashLink payloads or stable GC root slots.
 
 use std::{
     alloc::Layout,
@@ -19,7 +18,7 @@ use bevy_ecs::{
     relationship::RelationshipAccessorInitializer,
 };
 
-pub const BRIDGE_VERSION: u32 = 6;
+pub const BRIDGE_VERSION: u32 = 7;
 pub const COMPONENT_INSERT_FAILED: u32 = 0;
 pub const COMPONENT_INSERTED: u32 = 1;
 pub const COMPONENT_INSERT_DUPLICATE: u32 = 2;
@@ -33,8 +32,7 @@ unsafe extern "C" {
 unsafe fn bevy_hl_root_release(_root: *mut c_void) {}
 
 unsafe fn drop_haxe_root(ptr: OwningPtr<'_>) {
-    // SAFETY: Every dynamic component registered by this bridge has the exact
-    // layout of a single root-slot pointer and is inserted from the same type.
+    // SAFETY: Only rooted components register this destructor.
     let root = unsafe { ptr.read::<*mut c_void>() };
     if !root.is_null() {
         // SAFETY: The slot was allocated and rooted by bevy_hl_root_create and
@@ -45,12 +43,45 @@ unsafe fn drop_haxe_root(ptr: OwningPtr<'_>) {
 
 pub struct BridgeWorld {
     world: World,
-    component_ids: Vec<Option<ComponentId>>,
-    component_descriptors: Vec<Option<(String, bool)>>,
+    components: Vec<Option<BridgeComponent>>,
     entities: HashMap<u32, Entity>,
     entity_handles: HashMap<Entity, u32>,
     next_entity_handle: u32,
     relations: Vec<RelationPair>,
+}
+
+#[derive(Clone, Copy)]
+struct ComponentStorage {
+    id: ComponentId,
+    type_tag: usize,
+}
+
+struct BridgeComponent {
+    storage: ComponentStorage,
+    name: String,
+    sparse: bool,
+}
+
+#[repr(C)]
+pub struct ComponentValue {
+    data: *mut c_void,
+    type_tag: usize,
+}
+
+impl ComponentStorage {
+    fn read(self, world: &World, entity: Entity) -> Option<ComponentValue> {
+        let ptr = world.get_by_id(entity, self.id)?;
+        let data = if self.type_tag == 0 {
+            // SAFETY: Rooted components contain an opaque root-slot pointer.
+            unsafe { *ptr.deref::<*mut c_void>() }
+        } else {
+            ptr.as_ptr().cast()
+        };
+        Some(ComponentValue {
+            data,
+            type_tag: self.type_tag,
+        })
+    }
 }
 
 struct RelationPair {
@@ -76,8 +107,7 @@ impl BridgeWorld {
     fn new() -> Self {
         Self {
             world: World::new(),
-            component_ids: Vec::new(),
-            component_descriptors: Vec::new(),
+            components: Vec::new(),
             entities: HashMap::new(),
             entity_handles: HashMap::new(),
             next_entity_handle: 1,
@@ -86,7 +116,14 @@ impl BridgeWorld {
     }
 
     fn component_id(&self, raw: u32) -> Option<ComponentId> {
-        self.component_ids.get(raw as usize).copied().flatten()
+        self.component_storage(raw).map(|storage| storage.id)
+    }
+
+    fn component_storage(&self, raw: u32) -> Option<ComponentStorage> {
+        self.components
+            .get(raw as usize)?
+            .as_ref()
+            .map(|component| component.storage)
     }
 
     fn entity(&self, handle: u32) -> Option<Entity> {
@@ -128,7 +165,7 @@ fn unlink_relation(world: &mut World, child: Entity, pair: &RelationPair) -> boo
 
 pub struct BridgeQuery {
     state: QueryState<Entity>,
-    required: Vec<ComponentId>,
+    required: Vec<ComponentStorage>,
     entities: Vec<u32>,
 }
 
@@ -181,6 +218,9 @@ pub unsafe extern "C" fn bevy_rs_component_register(
     bridge_id: u32,
     name: *const c_char,
     sparse: bool,
+    type_tag: usize,
+    size: usize,
+    alignment: usize,
 ) -> i32 {
     let Some(world) = world_mut(world) else {
         return -1;
@@ -193,35 +233,39 @@ pub unsafe extern "C" fn bevy_rs_component_register(
     let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else {
         return -1;
     };
-    if world.component_id(bridge_id).is_some() {
-        let existing_matches = world
-            .component_descriptors
-            .get(bridge_id as usize)
-            .and_then(Option::as_ref)
-            .is_some_and(|(existing_name, existing_sparse)| {
-                existing_name == name && *existing_sparse == sparse
-            });
-        return if existing_matches {
+    if let Some(Some(existing)) = world.components.get(bridge_id as usize) {
+        return if existing.name == name
+            && existing.sparse == sparse
+            && existing.storage.type_tag == type_tag
+        {
             bridge_id as i32
         } else {
             -2
         };
     }
+    let layout = if type_tag == 0 {
+        Layout::new::<*mut c_void>()
+    } else {
+        let Ok(layout) = Layout::from_size_align(size, alignment) else {
+            return -1;
+        };
+        layout
+    };
+    let drop = (type_tag == 0).then_some(drop_haxe_root as unsafe fn(OwningPtr<'_>));
 
     let storage = if sparse {
         StorageType::SparseSet
     } else {
         StorageType::Table
     };
-    // SAFETY: The stored value is a pointer-sized opaque token. Moving or
-    // reading the token itself is Send + Sync; the bridge dereferences the
-    // corresponding HashLink value only on the owning HashLink thread.
+    // SAFETY: Values are pointer-free payloads or opaque root tokens.
+    // The C bridge validates the payload layout before registration.
     let descriptor = unsafe {
         ComponentDescriptor::new_with_layout(
             name.to_owned(),
             storage,
-            Layout::new::<*mut c_void>(),
-            Some(drop_haxe_root),
+            layout,
+            drop,
             true,
             ComponentCloneBehavior::Ignore,
             None,
@@ -229,12 +273,14 @@ pub unsafe extern "C" fn bevy_rs_component_register(
     };
     let id = world.world.register_component_with_descriptor(descriptor);
     let required_len = bridge_id as usize + 1;
-    if world.component_ids.len() < required_len {
-        world.component_ids.resize(required_len, None);
-        world.component_descriptors.resize(required_len, None);
+    if world.components.len() < required_len {
+        world.components.resize_with(required_len, || None);
     }
-    world.component_ids[bridge_id as usize] = Some(id);
-    world.component_descriptors[bridge_id as usize] = Some((name.to_owned(), sparse));
+    world.components[bridge_id as usize] = Some(BridgeComponent {
+        storage: ComponentStorage { id, type_tag },
+        name: name.to_owned(),
+        sparse,
+    });
     bridge_id as i32
 }
 
@@ -553,28 +599,38 @@ pub unsafe extern "C" fn bevy_rs_component_insert(
     world: *mut BridgeWorld,
     handle: u32,
     component: u32,
-    root: *mut c_void,
+    data: *mut c_void,
+    type_tag: usize,
     reject_duplicate: bool,
 ) -> u32 {
     let Some(world) = world_mut(world) else {
         return COMPONENT_INSERT_FAILED;
     };
-    let (Some(entity), Some(component)) = (world.entity(handle), world.component_id(component))
+    let (Some(entity), Some(storage)) = (world.entity(handle), world.component_storage(component))
     else {
         return COMPONENT_INSERT_FAILED;
     };
+    if storage.type_tag != type_tag || data.is_null() {
+        return COMPONENT_INSERT_FAILED;
+    }
     let Ok(mut entity_mut) = world.world.get_entity_mut(entity) else {
         return COMPONENT_INSERT_FAILED;
     };
-    if reject_duplicate && entity_mut.contains_id(component) {
+    if reject_duplicate && entity_mut.contains_id(storage.id) {
         return COMPONENT_INSERT_DUPLICATE;
     }
 
-    OwningPtr::make(root, |ptr| {
-        // SAFETY: component was registered by this bridge with pointer layout,
-        // belongs to this world, and ptr points to that exact pointer value.
-        unsafe { entity_mut.insert_by_id(component, ptr) };
-    });
+    if type_tag == 0 {
+        OwningPtr::make(data, |ptr| {
+            // SAFETY: This component stores a root pointer and owns it after insertion.
+            unsafe { entity_mut.insert_by_id(storage.id, ptr) };
+        });
+    } else {
+        // SAFETY: C provides a unique, aligned scratch copy with the registered
+        // layout. Bevy consumes its bytes and has no destructor for this layout.
+        let ptr = unsafe { OwningPtr::new(std::ptr::NonNull::new_unchecked(data.cast())) };
+        unsafe { entity_mut.insert_by_id(storage.id, ptr) };
+    }
     COMPONENT_INSERTED
 }
 
@@ -583,20 +639,20 @@ pub unsafe extern "C" fn bevy_rs_component_get(
     world: *mut BridgeWorld,
     handle: u32,
     component: u32,
-) -> *mut c_void {
-    let Some(world) = world_mut(world) else {
-        return std::ptr::null_mut();
+    out: *mut ComponentValue,
+) -> bool {
+    let (Some(world), Some(out)) = (world_mut(world), unsafe { out.as_mut() }) else {
+        return false;
     };
-    let (Some(entity), Some(component)) = (world.entity(handle), world.component_id(component))
+    let (Some(entity), Some(storage)) = (world.entity(handle), world.component_storage(component))
     else {
-        return std::ptr::null_mut();
+        return false;
     };
-    let Some(ptr) = world.world.get_by_id(entity, component) else {
-        return std::ptr::null_mut();
+    let Some(value) = storage.read(&world.world, entity) else {
+        return false;
     };
-    // SAFETY: Components registered through this bridge always contain a
-    // root-slot pointer with this exact layout.
-    unsafe { *ptr.deref::<*mut c_void>() }
+    *out = value;
+    true
 }
 
 #[unsafe(no_mangle)]
@@ -605,7 +661,13 @@ pub unsafe extern "C" fn bevy_rs_component_has(
     handle: u32,
     component: u32,
 ) -> bool {
-    !unsafe { bevy_rs_component_get(world, handle, component) }.is_null()
+    let Some(world) = world_mut(world) else {
+        return false;
+    };
+    let (Some(entity), Some(id)) = (world.entity(handle), world.component_id(component)) else {
+        return false;
+    };
+    world.world.get_by_id(entity, id).is_some()
 }
 
 #[unsafe(no_mangle)]
@@ -650,8 +712,10 @@ pub unsafe extern "C" fn bevy_rs_query_new(
     // SAFETY: Same as above.
     let excluded = unsafe { std::slice::from_raw_parts(excluded, excluded_len) };
 
-    let Some(required): Option<Vec<_>> =
-        required.iter().map(|id| world.component_id(*id)).collect()
+    let Some(required): Option<Vec<_>> = required
+        .iter()
+        .map(|id| world.component_storage(*id))
+        .collect()
     else {
         return std::ptr::null_mut();
     };
@@ -662,8 +726,8 @@ pub unsafe extern "C" fn bevy_rs_query_new(
     };
 
     let mut builder = QueryBuilder::<Entity>::new(&mut world.world);
-    for id in &required {
-        builder.with_id(*id);
+    for storage in &required {
+        builder.with_id(storage.id);
     }
     for id in excluded {
         builder.without_id(id);
@@ -683,7 +747,7 @@ pub unsafe extern "C" fn bevy_rs_query_fill_values(
     world: *mut BridgeWorld,
     query: *const BridgeQuery,
     index: i32,
-    out: *mut *mut c_void,
+    out: *mut ComponentValue,
     out_len: usize,
 ) -> u32 {
     if index < 0 {
@@ -701,20 +765,16 @@ pub unsafe extern "C" fn bevy_rs_query_fill_values(
     let Some(entity) = world.entity(handle) else {
         return u32::MAX;
     };
-    // SAFETY: The C wrapper passes a HashLink dynamic array with exactly
-    // `out_len` pointer slots. Component roots are C structs whose first and
-    // only field is the rooted HashLink value pointer.
+    if out_len == 0 {
+        return handle;
+    }
+    // SAFETY: C owns this buffer and passes exactly out_len writable slots.
     let values = unsafe { std::slice::from_raw_parts_mut(out, out_len) };
-    for (slot, component) in values.iter_mut().zip(&query.required) {
-        let Some(ptr) = world.world.get_by_id(entity, *component) else {
+    for (slot, storage) in values.iter_mut().zip(&query.required) {
+        let Some(value) = storage.read(&world.world, entity) else {
             return u32::MAX;
         };
-        let root = unsafe { *ptr.deref::<*mut c_void>() };
-        *slot = if root.is_null() {
-            std::ptr::null_mut()
-        } else {
-            unsafe { *(root as *mut *mut c_void) }
-        };
+        *slot = value;
     }
     handle
 }
@@ -794,7 +854,9 @@ mod tests {
         let name = CString::new("test.Position").unwrap();
         let bridge_id = 7;
         assert_eq!(
-            unsafe { bevy_rs_component_register(bridge_ptr, bridge_id, name.as_ptr(), false) },
+            unsafe {
+                bevy_rs_component_register(bridge_ptr, bridge_id, name.as_ptr(), false, 0, 0, 0)
+            },
             bridge_id as i32
         );
         assert!(bridge.component_id(bridge_id).is_some());
@@ -808,30 +870,48 @@ mod tests {
         let name = CString::new("test.Position").unwrap();
         let bridge_id = 7;
         unsafe {
-            bevy_rs_component_register(bridge_ptr, bridge_id, name.as_ptr(), false);
+            bevy_rs_component_register(bridge_ptr, bridge_id, name.as_ptr(), false, 0, 0, 0);
         }
         let handle = unsafe { bevy_rs_spawn(bridge_ptr) };
         let first = std::ptr::without_provenance_mut::<c_void>(1);
         let second = std::ptr::without_provenance_mut::<c_void>(2);
 
         assert_eq!(
-            unsafe { bevy_rs_component_insert(bridge_ptr, handle, bridge_id, first, true) },
+            unsafe { bevy_rs_component_insert(bridge_ptr, handle, bridge_id, first, 0, true) },
             COMPONENT_INSERTED
         );
         assert_eq!(
-            unsafe { bevy_rs_component_insert(bridge_ptr, handle, bridge_id, second, true) },
+            unsafe { bevy_rs_component_insert(bridge_ptr, handle, bridge_id, second, 0, true) },
             COMPONENT_INSERT_DUPLICATE
         );
         assert_eq!(
-            unsafe { bevy_rs_component_get(bridge_ptr, handle, bridge_id) },
+            {
+                let mut value = ComponentValue {
+                    data: std::ptr::null_mut(),
+                    type_tag: 0,
+                };
+                assert!(unsafe {
+                    bevy_rs_component_get(bridge_ptr, handle, bridge_id, &mut value)
+                });
+                value.data
+            },
             first
         );
         assert_eq!(
-            unsafe { bevy_rs_component_insert(bridge_ptr, handle, bridge_id, second, false) },
+            unsafe { bevy_rs_component_insert(bridge_ptr, handle, bridge_id, second, 0, false) },
             COMPONENT_INSERTED
         );
         assert_eq!(
-            unsafe { bevy_rs_component_get(bridge_ptr, handle, bridge_id) },
+            {
+                let mut value = ComponentValue {
+                    data: std::ptr::null_mut(),
+                    type_tag: 0,
+                };
+                assert!(unsafe {
+                    bevy_rs_component_get(bridge_ptr, handle, bridge_id, &mut value)
+                });
+                value.data
+            },
             second
         );
     }
@@ -841,7 +921,7 @@ mod tests {
         let mut bridge = BridgeWorld::new();
         let bridge_ptr = &mut bridge as *mut BridgeWorld;
         let name = CString::new("test.ItemSlotParent").unwrap();
-        unsafe { bevy_rs_component_register(bridge_ptr, 3, name.as_ptr(), false) };
+        unsafe { bevy_rs_component_register(bridge_ptr, 3, name.as_ptr(), false, 0, 0, 0) };
         let kind = unsafe { bevy_rs_relation_register(bridge_ptr, name.as_ptr()) };
         assert!(unsafe { bevy_rs_relation_bind(bridge_ptr, kind as u32, 3) });
         let parent = unsafe { bevy_rs_spawn(bridge_ptr) };

@@ -48,6 +48,24 @@ entity.despawn(world);
 world.close();
 ```
 
+Build with `-D bevy_inline_components` to store eligible component payloads in
+Bevy. Rebuild the native bridge for this flag. Eligible types are HashLink
+scalars (including distinct Haxe typedefs of the same scalar) and `@:struct`
+classes with pointer-free instance fields. Nested struct fields need
+`@:packed` for inline layout. The native bridge validates the actual HashLink
+type and layout at registration and checks the type again on writes.
+
+`world.get`, dynamic storage reads, and query parameters return detached copies
+for inline components. Commit a modified copy with `world.replace(entity,
+value)`, or `storage.replace(entity, value)` for dynamic storage. Inserting or
+replacing copies the value into Bevy, so later changes to the input object have
+no effect. Existing game code can adopt this flag after migrating code that
+mutates component objects or relies on their identity.
+
+`-D bevy_component_report=components.tsv` writes a sorted list of registered
+components and their unmanaged classification at compile time. The bare flag
+writes to stdout. It works independently of the inline storage flag.
+
 Components use Bevy table storage by default. Mark a component class with
 `@:bevySparseSet` to use sparse-set storage.
 

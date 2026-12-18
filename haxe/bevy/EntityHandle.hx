@@ -5,16 +5,33 @@ package bevy;
 @:structInit
 class EntityHandle {
 
-	public var ent : Null<Entity>;
+	// The native bridge never issues handle 0.
+	var rawEntity : Int;
+	public var ent( get, set ) : Null<Entity>;
 	public var gen : Int;
 
-	public inline function toString() : String {
+	public function new( ent : Null<Entity>, gen : Int ) {
 
+		set_ent( ent );
+		this.gen = gen;
+	}
+
+	inline function get_ent() : Null<Entity> {
+
+		return rawEntity == 0 ? null : new Entity( rawEntity );
+	}
+
+	inline function set_ent( value : Null<Entity> ) : Null<Entity> {
+
+		rawEntity = value == null ? 0 : value.handle;
+		return value;
+	}
+
+	public inline function toString() : String {
 		return 'ent : $ent, gen : $gen';
 	}
 
 	public inline function equals( handle : EntityHandle ) {
-
-		return handle.ent == ent && handle.gen == gen;
+		return handle.rawEntity == rawEntity && handle.gen == gen;
 	}
 }

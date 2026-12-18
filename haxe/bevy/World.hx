@@ -344,11 +344,8 @@ class World {
 			);
 			return;
 		}
-		final result = Native.component_insert(
-			nativeHandle,
-			entity.handle,
-			component,
-			value,
+		final result = insertComponentValue(
+			entity, component, value, definition,
 			#if( debug || ecs_duplicate_add_check ) true #else false #end
 		);
 		if ( result == Native.COMPONENT_INSERT_DUPLICATE ) {
@@ -375,14 +372,18 @@ class World {
 			insertRelationshipComponent( entity, component, value, definition.name, false );
 			return;
 		}
-		if ( Native.component_insert(
-			nativeHandle,
-			entity.handle,
-			component,
-			value,
-			false
-		) != Native.COMPONENT_INSERTED )
+		if ( insertComponentValue( entity, component, value, definition, false ) != Native.COMPONENT_INSERTED )
 			throw 'Could not replace component $component on $entity';
+	}
+
+	inline function insertComponentValue( entity : Entity, component : Int, value : Dynamic,
+		definition : Null<ComponentCatalog.ComponentDefinition>, rejectDuplicate : Bool ) : Int {
+
+		#if (bevy_inline_components && !macro)
+		if ( definition != null && definition.layout != "" )
+			return Native.component_insert_inline( nativeHandle, entity.handle, component, value, rejectDuplicate );
+		#end
+		return Native.component_insert( nativeHandle, entity.handle, component, value, rejectDuplicate );
 	}
 
 	@:noCompletion public inline function getDynamic(
@@ -444,14 +445,15 @@ class World {
 		ensureOpen();
 		for ( id => definition in ComponentCatalog.all() )
 			if ( definition != null && registeredComponentId( id ) < 0 )
-				registerComponent( id, definition.name, definition.sparse );
+				registerComponent( id, definition.name, definition.sparse, definition.relationship ? "" : definition.layout );
 	}
 
 	/** Registers a macro-assigned component ID once in this native world. */
 	@:noCompletion public function registerComponent(
 		compileId : Int,
 		name : String,
-		sparse : Bool
+		sparse : Bool,
+		?layout : String = ""
 	) : Int {
 
 		ensureOpen();
@@ -464,9 +466,13 @@ class World {
 				throw 'Component id $compileId is already registered as ${existing.componentType}';
 			return existing.storageId;
 		}
-		final registered = Native.component_register(
-			nativeHandle, compileId, name, sparse
-		);
+		final registered =
+			#if (bevy_inline_components && !macro)
+			layout != ""
+				? Native.component_register_inline( nativeHandle, compileId, name, sparse, componentLayoutType( layout ) )
+				:
+			#end
+			Native.component_register( nativeHandle, compileId, name, sparse );
 		if ( registered != compileId )
 			throw 'Could not register component $name at bridge id $compileId';
 		final storage = new DynamicComponentStorage( this, registered, name, sparse );
@@ -475,6 +481,25 @@ class World {
 		registeredComponentStorages[compileId] = storage;
 		return registered;
 	}
+
+	#if (bevy_inline_components && !macro)
+	static function componentLayoutType( layout : String ) : hl.Type {
+
+		return switch layout {
+			case "Int": hl.Type.get( (0 : Int) );
+			case "Float": hl.Type.get( (0.0 : Float) );
+			case "Bool": hl.Type.get( false );
+			case "Single": hl.Type.get( (0.0 : Single) );
+			case "hl.UI8": hl.Type.get( (0 : hl.UI8) );
+			case "hl.UI16": hl.Type.get( (0 : hl.UI16) );
+			case "hl.I64": hl.Type.get( (0 : hl.I64) );
+			default:
+				final cls : hl.BaseType.Class = cast Type.resolveClass( layout );
+				if ( cls == null ) throw 'Could not resolve inline Bevy component type $layout';
+				cls.__type__;
+		}
+	}
+	#end
 
 	/** Returns a cached native ID, or -1 when this world has not registered it. */
 	@:noCompletion public function registeredComponentId( compileId : Int ) : Int {
@@ -493,7 +518,7 @@ class World {
 		if ( registeredComponentId( component ) < 0 ) {
 			final definition = ComponentCatalog.get( component );
 			if ( definition != null )
-				registerComponent( component, definition.name, definition.sparse );
+				registerComponent( component, definition.name, definition.sparse, definition.relationship ? "" : definition.layout );
 		}
 		if ( registeredComponentId( component ) < 0 )
 			throw 'Component id $component is not registered in this world';

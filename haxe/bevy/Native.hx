@@ -47,6 +47,16 @@ class Native {
 		return -1;
 	}
 
+	#if (bevy_inline_components && !macro)
+	public static function component_register_inline(
+		world : NativeWorld, bridgeId : Int, name : String, sparse : Bool, type : hl.Type
+	) : Int return -1;
+
+	public static function component_insert_inline(
+		world : NativeWorld, entity : Int, component : Int, value : Dynamic, rejectDuplicate : Bool
+	) : Int return 0;
+	#end
+
 	public static function component_insert(
 		world : NativeWorld,
 		entity : Int,

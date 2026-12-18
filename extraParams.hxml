@@ -1,0 +1,1 @@
+--macro bevy.macro.ComponentTypeRegistry.configure()

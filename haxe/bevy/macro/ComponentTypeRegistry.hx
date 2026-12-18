@@ -13,6 +13,7 @@ typedef RegisteredComponent = {
 	final complexType : ComplexType;
 	final sparse : Bool;
 	final relationship : Bool;
+	final layoutCandidate : String;
 }
 
 /** Dense component IDs recovered from resources when compiler modules are reused. */
@@ -20,8 +21,61 @@ class ComponentTypeRegistry {
 
 	static inline final RESOURCE_PREFIX = "bevy.component.dense.";
 
+	public static function configure() : Void {
+
+		final output = Context.definedValue( "bevy_component_report" );
+		if ( Context.defined( "display" ) ) return;
+		// Finalize the candidate resources from both fresh and cached modules.
+		Context.onAfterTyping( _ -> finalizeLayouts() );
+		if ( output != null ) Context.onAfterGenerate( () -> writeReport( output ) );
+	}
+
+	static function finalizeLayouts() : Void {
+
+		final layouts : Map<String, String> = [];
+		for ( resource => bytes in Context.getResources() ) {
+			if ( !StringTools.startsWith( resource, RESOURCE_PREFIX ) ) continue;
+			final payload = bytes.toString();
+			if ( payload.charAt( 0 ) != "v" ) continue;
+			final end = payload.indexOf( "\n" );
+			final candidate = payload.substring( 3, end );
+			if ( candidate.indexOf( ":" ) < 0 ) continue;
+			if ( !layouts.exists( candidate ) )
+				layouts.set( candidate, ComponentLayout.finish( candidate ) );
+			final descriptor = payload.substr( 0, 3 ) + layouts.get( candidate ) + payload.substr( end );
+			Context.addResource( resource, haxe.io.Bytes.ofString( descriptor ) );
+		}
+	}
+
+	static function writeReport( output : String ) : Void {
+
+		final status : Map<String, Bool> = [];
+		for ( resource => bytes in Context.getResources() ) {
+			if ( !StringTools.startsWith( resource, RESOURCE_PREFIX ) ) continue;
+			final name = descriptorName( bytes );
+			if ( name == null ) continue;
+			final payload = bytes.toString();
+			status.set( name, payload.charAt( 0 ) == "v" && payload.indexOf( "\n" ) > 3 );
+		}
+		final names = [for ( name in status.keys() ) name];
+		names.sort( Reflect.compare );
+		final rows = ["component\tunmanaged"];
+		for ( name in names ) rows.push( name + "\t" + status.get( name ) );
+		final report = rows.join( "\n" ) + "\n";
+		if ( output == "" || output == "1" || output == "true" )
+			Sys.print( report );
+		else
+			sys.io.File.saveContent( output, report );
+	}
+
 	public static function register( type : Type, pos : Position ) : RegisteredComponent {
 
+		// A get() result is nullable because components can be absent. Its
+		// non-null values still belong to the original component ID.
+		type = switch type {
+			case TAbstract( ref, [value] ) if ( ref.get().name == "Null" && ref.get().pack.length == 0 ): value;
+			default: type;
+		};
 		final name = TypeTools.toString( type );
 		if ( Context.defined( "display" ) )
 			return create(
@@ -81,7 +135,8 @@ class ComponentTypeRegistry {
 			type : type,
 			complexType : complexType,
 			sparse : hasSparseMetadata( type ),
-			relationship : hasRelationshipMetadata( type )
+			relationship : hasRelationshipMetadata( type ),
+			layoutCandidate : ComponentLayout.candidate( type )
 		};
 		return component;
 	}
@@ -105,6 +160,8 @@ class ComponentTypeRegistry {
 		if ( bytes == null || bytes.length == 0 )
 			return null;
 		final payload = bytes.toString();
+		if ( payload.charAt( 0 ) == "v" )
+			return payload.substr( payload.indexOf( "\n" ) + 1 );
 		return
 			(
 				payload.length > 1
@@ -119,8 +176,8 @@ class ComponentTypeRegistry {
 		Context.addResource(
 			resourceName( component.id ),
 			haxe.io.Bytes.ofString(
-				( component.sparse ? "1" : "0" )
-				+ ( component.relationship ? "1" : "0" ) + component.name
+				"v" + ( component.sparse ? "1" : "0" )
+				+ ( component.relationship ? "1" : "0" ) + component.layoutCandidate + "\n" + component.name
 			)
 		);
 	}
