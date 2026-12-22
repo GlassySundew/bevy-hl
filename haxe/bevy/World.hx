@@ -146,6 +146,9 @@ class World {
 
 		if ( !closed ) {
 
+			#if (bevy_inline_components && !macro)
+			Native.world_assert_writable( nativeHandle );
+			#end
 			var lifecycleError : Null<haxe.Exception> = null;
 			try activeSystems.removeAll( SystemStopReason.WorldClosing )
 			catch( error : haxe.Exception )

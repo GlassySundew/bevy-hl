@@ -36,7 +36,7 @@ class WorldMacro {
 
     public static function add(world:Expr, entity:Expr, component:Expr):Expr {
         final info = componentFromValue(component);
-        final id = registration(world, info);
+        final id = info.id;
         return macro {
             final __bevyComponent = $component;
             $world.insertDynamic($entity, $id, __bevyComponent);
@@ -46,7 +46,7 @@ class WorldMacro {
 
     public static function replace(world:Expr, entity:Expr, component:Expr):Expr {
         final info = componentFromValue(component);
-        final id = registration(world, info);
+        final id = info.id;
         return macro {
             final __bevyComponent = $component;
             $world.replaceDynamic($entity, $id, __bevyComponent);
@@ -56,7 +56,7 @@ class WorldMacro {
 
     public static function addIfMissing(world:Expr, entity:Expr, component:Expr):Expr {
         final info = componentFromValue(component);
-        final id = registration(world, info);
+        final id = info.id;
         return macro {
             if (!$world.hasDynamic($entity, $id)) {
                 final __bevyComponent = $component;
@@ -67,26 +67,26 @@ class WorldMacro {
 
     public static function get(world:Expr, entity:Expr, componentType:Expr):Expr {
         final info = componentFromTypeExpr(componentType);
-        final id = registration(world, info);
+        final id = info.id;
         final type = info.complexType;
         return macro (cast $world.getDynamic($entity, $id) : Null<$type>);
     }
 
     public static function has(world:Expr, entity:Expr, componentType:Expr):Expr {
         final info = componentFromTypeExpr(componentType);
-        return macro $world.hasDynamic($entity, ${registration(world, info)});
+        return macro $world.hasDynamic($entity, ${info.id});
     }
 
     public static function remove(world:Expr, entity:Expr, componentType:Expr):Expr {
         final info = componentFromTypeExpr(componentType);
-        return macro $world.removeDynamic($entity, ${registration(world, info)});
+        return macro $world.removeDynamic($entity, ${info.id});
     }
 
     public static function each(world:Expr, requiredExpr:Expr, callback:Expr, excludedExpr:Null<Expr>):Expr {
         final required = componentList(requiredExpr);
         final excluded = isNullExpr(excludedExpr) ? [] : componentList(cast excludedExpr);
-        final requiredIds = required.map(info -> registration(world, info));
-        final excludedIds = excluded.map(info -> registration(world, info));
+        final requiredIds = required.map(info -> info.id);
+        final excludedIds = excluded.map(info -> info.id);
         final requiredAssignments = [for (i in 0...requiredIds.length) macro __bevyRequired[$v{i}] = ${requiredIds[i]}];
         final excludedAssignments = [for (i in 0...excludedIds.length) macro __bevyExcluded[$v{i}] = ${excludedIds[i]}];
 
@@ -120,11 +120,19 @@ class WorldMacro {
         };
     }
 
+    public static function readOnlyComponent(scope:Expr, component:Expr):Expr {
+        final info = componentFromTypeExpr(component);
+        final view = ReadOnlyView.forComponent(info, component.pos);
+        final type = view.type;
+        final readerType = macro : Int -> $type;
+        return macro (cast @:privateAccess $scope.componentById(${info.id}, $v{info.name}, ${view.getters}) : $readerType);
+    }
+
     public static function query(world:Expr, requiredExpr:Expr, excludedExpr:Null<Expr>):Expr {
         final required = componentList(requiredExpr);
         final excluded = isNullExpr(excludedExpr) ? [] : componentList(cast excludedExpr);
-        final requiredIds = required.map(info -> registration(world, info));
-        final excludedIds = excluded.map(info -> registration(world, info));
+        final requiredIds = required.map(info -> info.id);
+        final excludedIds = excluded.map(info -> info.id);
         final requiredNames = required.map(info -> macro $v{info.name});
         final excludedNames = excluded.map(info -> macro $v{info.name});
         return macro new bevy.QueryBase(
@@ -134,10 +142,6 @@ class WorldMacro {
             [$a{excludedIds}],
             [$a{excludedNames}]
         );
-    }
-
-    static function registration(world:Expr, info:RegisteredComponent):Expr {
-        return macro $v{info.id};
     }
 
     static function componentList(expr:Expr):Array<RegisteredComponent> {

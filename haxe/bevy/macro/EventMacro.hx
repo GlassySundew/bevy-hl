@@ -35,7 +35,7 @@ class EventMacro {
 				'Cannot create an event channel for ${TypeTools.toString( type )}',
 				event.pos
 			);
-		final eventId = EventTypeRegistry.register( type, event.pos );
+		final eventId = EventTypeRegistry.register( type );
 		final offset =
 			tickOffset == null
 				? macro 0
@@ -49,7 +49,7 @@ class EventMacro {
 			final __bevyEvent = $event;
 			final __bevyEventChannel : bevy.EventChannel<$eventType> =
 				cast $world.eventBus.channelUntyped(
-					$v{eventId},
+					$eventId,
 					function () : bevy.IEventChannel {
 
 						return new bevy.EventChannel<$eventType>();

@@ -56,6 +56,10 @@ extern uint32_t bevy_rs_query_fill_values(
     component_value *out,
     size_t out_len
 );
+extern uintptr_t bevy_rs_query_column_type(const BridgeQuery *query, size_t column);
+extern bool bevy_rs_query_borrow_column(
+    const BridgeWorld *world, const BridgeQuery *query, size_t column, const uint8_t **out, size_t len
+);
 extern void bevy_rs_query_free(BridgeQuery *query);
 extern int32_t bevy_rs_query_len(const BridgeQuery *query);
 extern uint32_t bevy_rs_query_entity_at(const BridgeQuery *query, int32_t index);
@@ -63,6 +67,7 @@ extern uint32_t bevy_rs_query_entity_at(const BridgeQuery *query, int32_t index)
 typedef struct bevy_world {
     void (*finalize)(struct bevy_world *);
     BridgeWorld *rust;
+    struct bevy_query *read_query;
 } bevy_world;
 
 typedef struct bevy_query {
@@ -71,6 +76,7 @@ typedef struct bevy_query {
     bevy_world *world;
     component_value *values;
     size_t count;
+    bool borrowing;
 } bevy_query;
 
 typedef struct bevy_hl_root {
@@ -124,10 +130,17 @@ HL_PRIM bevy_world *HL_NAME(world_new)(void) {
     bevy_world *world = (bevy_world *)hl_gc_alloc_finalizer(sizeof(bevy_world));
     world->finalize = bevy_world_finalize;
     world->rust = bevy_rs_world_new();
+    world->read_query = NULL;
     return world;
 }
 
+HL_PRIM void HL_NAME(world_assert_writable)(bevy_world *world) {
+    if (world != NULL && world->read_query != NULL)
+        hl_error("Bevy world is borrowed by a read-only query");
+}
+
 HL_PRIM void HL_NAME(world_close)(bevy_world *world) {
+    HL_NAME(world_assert_writable)(world);
     bevy_world_finalize(world);
 }
 
@@ -138,6 +151,7 @@ HL_PRIM void HL_NAME(world_clear_trackers)(bevy_world *world) {
 }
 
 HL_PRIM int HL_NAME(component_register)(bevy_world *world, int bridge_id, vstring *name, bool sparse) {
+    HL_NAME(world_assert_writable)(world);
     if (world == NULL || world->rust == NULL || bridge_id < 0 || name == NULL) {
         return -1;
     }
@@ -177,6 +191,7 @@ static uintptr_t component_type_tag(hl_type *type) {
 HL_PRIM int HL_NAME(component_register_inline)(
     bevy_world *world, int bridge_id, vstring *name, bool sparse, hl_type *type
 ) {
+    HL_NAME(world_assert_writable)(world);
     size_t size, alignment;
     if (world == NULL || world->rust == NULL || bridge_id < 0 || name == NULL
         || !component_layout(type, &size, &alignment)) return -1;
@@ -185,6 +200,7 @@ HL_PRIM int HL_NAME(component_register_inline)(
 }
 
 HL_PRIM int HL_NAME(spawn)(bevy_world *world) {
+    HL_NAME(world_assert_writable)(world);
     if (world == NULL || world->rust == NULL) {
         return -1;
     }
@@ -204,26 +220,31 @@ HL_PRIM int HL_NAME(entity_generation)(bevy_world *world, int entity) {
 }
 
 HL_PRIM bool HL_NAME(despawn)(bevy_world *world, int entity) {
+    HL_NAME(world_assert_writable)(world);
     return world != NULL && world->rust != NULL
         && bevy_rs_despawn(world->rust, (uint32_t)entity);
 }
 
 HL_PRIM int HL_NAME(relation_register)(bevy_world *world, vstring *name) {
+    HL_NAME(world_assert_writable)(world);
     if (world == NULL || world->rust == NULL || name == NULL) return -1;
     return bevy_rs_relation_register(world->rust, hl_to_utf8(name->bytes));
 }
 
 HL_PRIM bool HL_NAME(relation_bind)(bevy_world *world, int kind, int bridge_id) {
+    HL_NAME(world_assert_writable)(world);
     return world != NULL && world->rust != NULL && kind >= 0 && bridge_id >= 0
         && bevy_rs_relation_bind(world->rust, (uint32_t)kind, (uint32_t)bridge_id);
 }
 
 HL_PRIM bool HL_NAME(relation_set)(bevy_world *world, int kind, int child, int parent) {
+    HL_NAME(world_assert_writable)(world);
     return world != NULL && world->rust != NULL && kind >= 0
         && bevy_rs_relation_set(world->rust, (uint32_t)kind, (uint32_t)child, (uint32_t)parent);
 }
 
 HL_PRIM bool HL_NAME(relation_remove)(bevy_world *world, int kind, int child) {
+    HL_NAME(world_assert_writable)(world);
     return world != NULL && world->rust != NULL && kind >= 0
         && bevy_rs_relation_remove(world->rust, (uint32_t)kind, (uint32_t)child);
 }
@@ -251,6 +272,7 @@ HL_PRIM int HL_NAME(component_insert)(
     vdynamic *value,
     bool reject_duplicate
 ) {
+    HL_NAME(world_assert_writable)(world);
     bevy_hl_root *root;
     uint32_t result;
     if (world == NULL || world->rust == NULL || component < 0 || value == NULL) {
@@ -277,6 +299,7 @@ HL_PRIM int HL_NAME(component_insert)(
 HL_PRIM int HL_NAME(component_insert_inline)(
     bevy_world *world, int entity, int component, vdynamic *value, bool reject_duplicate
 ) {
+    HL_NAME(world_assert_writable)(world);
     union { uint64_t alignment; unsigned char bytes[128]; } scratch;
     size_t size, alignment;
     void *copy;
@@ -336,6 +359,7 @@ HL_PRIM bool HL_NAME(component_has)(bevy_world *world, int entity, int component
 }
 
 HL_PRIM bool HL_NAME(component_remove)(bevy_world *world, int entity, int component) {
+    HL_NAME(world_assert_writable)(world);
     return world != NULL && world->rust != NULL && component >= 0
         && bevy_rs_component_remove(world->rust, (uint32_t)entity, (uint32_t)component);
 }
@@ -357,6 +381,7 @@ HL_PRIM bevy_query *HL_NAME(query_new)(bevy_world *world, varray *required, varr
     query = (bevy_query *)hl_gc_alloc_finalizer(sizeof(bevy_query));
     query->finalize = bevy_query_finalize;
     query->world = world;
+    query->borrowing = false;
     query->count = (size_t)required_len;
     query->values = query->count == 0 ? NULL : calloc(query->count, sizeof(component_value));
     query->rust = NULL;
@@ -376,13 +401,72 @@ HL_PRIM bevy_query *HL_NAME(query_new)(bevy_world *world, varray *required, varr
 }
 
 HL_PRIM void HL_NAME(query_close)(bevy_query *query) {
+    if (query != NULL && query->borrowing)
+        hl_error("Cannot close a borrowed Bevy query");
     bevy_query_finalize(query);
 }
 
 HL_PRIM bool HL_NAME(query_refresh)(bevy_world *world, bevy_query *query) {
     return world != NULL && world->rust != NULL
         && query != NULL && query->rust != NULL && query->world == world
-        && bevy_rs_query_refresh(world->rust, query->rust);
+        && (query->borrowing || bevy_rs_query_refresh(world->rust, query->rust));
+}
+
+HL_PRIM bool HL_NAME(query_begin_read)(bevy_world *world, bevy_query *query) {
+    if (world == NULL || world->rust == NULL || world->read_query != NULL
+        || query == NULL || query->rust == NULL || query->world != world
+        || !bevy_rs_query_refresh(world->rust, query->rust)) return false;
+    world->read_query = query;
+    query->borrowing = true;
+    hl_add_root(&query->world);
+    hl_add_root(&world->read_query);
+    return true;
+}
+
+HL_PRIM void HL_NAME(query_end_read)(bevy_query *query) {
+    if (query == NULL || !query->borrowing) return;
+    bevy_world *world = query->world;
+    query->borrowing = false;
+    hl_remove_root(&world->read_query);
+    world->read_query = NULL;
+    hl_remove_root(&query->world);
+}
+
+HL_PRIM bool HL_NAME(query_borrow_column)(bevy_query *query, int column, varray *out) {
+    return query != NULL && query->borrowing && column >= 0
+        && out != NULL && out->at->kind == HBYTES
+        && bevy_rs_query_borrow_column(query->world->rust, query->rust, (size_t)column,
+            hl_aptr(out, const uint8_t *), (size_t)out->size);
+}
+
+/* Resolve a scalar or a scalar leaf in an inline struct once per reader. */
+HL_PRIM int HL_NAME(query_borrow_field)(bevy_query *query, int column, vstring *path, int *offset) {
+    if (query == NULL || !query->borrowing || column < 0 || path == NULL || offset == NULL)
+        return -1;
+    hl_type *type = (hl_type *)bevy_rs_query_column_type(query->rust, (size_t)column);
+    if (type == NULL) return -1;
+    *offset = 0;
+    for (int start = 0; start < path->length;) {
+        if (type->kind == HPACKED) type = type->tparam;
+        if (type->kind != HSTRUCT) return -1;
+        int end = start;
+        while (end < path->length && path->bytes[end] != '.') ++end;
+        if (end == start || (end < path->length && end + 1 == path->length)) return -1;
+        hl_runtime_obj *layout = hl_get_obj_rt(type);
+        int index = 0;
+        for (; index < layout->nfields; ++index) {
+            const hl_obj_field *field = hl_obj_field_fetch(type, index);
+            int length = end - start;
+            if (ustrlen(field->name) != length
+                || memcmp(field->name, path->bytes + start, (size_t)length * sizeof(uchar)) != 0) continue;
+            *offset += layout->fields_indexes[index];
+            type = field->t;
+            break;
+        }
+        if (index == layout->nfields) return -1;
+        start = end + 1;
+    }
+    return type->kind >= HUI8 && type->kind <= HBOOL ? type->kind : -1;
 }
 
 HL_PRIM int HL_NAME(query_fill_values)(
@@ -425,6 +509,7 @@ HL_PRIM int HL_NAME(query_entity_at)(bevy_query *query, int index) {
 
 DEFINE_PRIM(_I32, bridge_version, _NO_ARG);
 DEFINE_PRIM(_BEVY_WORLD, world_new, _NO_ARG);
+DEFINE_PRIM(_VOID, world_assert_writable, _BEVY_WORLD);
 DEFINE_PRIM(_VOID, world_close, _BEVY_WORLD);
 DEFINE_PRIM(_VOID, world_clear_trackers, _BEVY_WORLD);
 DEFINE_PRIM(_I32, component_register, _BEVY_WORLD _I32 _STRING _BOOL);
@@ -448,6 +533,10 @@ DEFINE_PRIM(_BOOL, component_remove, _BEVY_WORLD _I32 _I32);
 DEFINE_PRIM(_BEVY_QUERY, query_new, _BEVY_WORLD _ARR _ARR);
 DEFINE_PRIM(_VOID, query_close, _BEVY_QUERY);
 DEFINE_PRIM(_BOOL, query_refresh, _BEVY_WORLD _BEVY_QUERY);
+DEFINE_PRIM(_BOOL, query_begin_read, _BEVY_WORLD _BEVY_QUERY);
+DEFINE_PRIM(_VOID, query_end_read, _BEVY_QUERY);
+DEFINE_PRIM(_BOOL, query_borrow_column, _BEVY_QUERY _I32 _ARR);
+DEFINE_PRIM(_I32, query_borrow_field, _BEVY_QUERY _I32 _STRING _REF(_I32));
 DEFINE_PRIM(_I32, query_fill_values, _BEVY_WORLD _BEVY_QUERY _I32 _ARR);
 DEFINE_PRIM(_I32, query_len, _BEVY_QUERY);
 DEFINE_PRIM(_I32, query_entity_at, _BEVY_QUERY _I32);

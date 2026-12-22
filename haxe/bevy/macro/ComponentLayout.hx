@@ -43,7 +43,10 @@ class ComponentLayout {
 		return cls.pack.concat( [cls.name] ).join( "." );
 	}
 
-	static function representation( type : Type ) : Type {
+	public static inline function isPointerFreeStruct( cls : ClassType ) : Bool
+		return pointerFreeClass( cls, [] );
+
+	public static function representation( type : Type ) : Type {
 
 		return switch type {
 			case TType( ref, params ):
@@ -58,7 +61,7 @@ class ComponentLayout {
 		}
 	}
 
-	static function scalarName( type : Type ) : String {
+	public static function scalarName( type : Type ) : String {
 
 		final name = TypeTools.toString( type );
 		return switch name {
@@ -73,6 +76,11 @@ class ComponentLayout {
 			case TInst( ref, _ ): ref.get();
 			default: return false;
 		};
+		return pointerFreeClass( cls, stack );
+	}
+
+	static function pointerFreeClass( cls : ClassType, stack : Array<ClassType> ) : Bool {
+
 		if ( !cls.meta.has( ":struct" ) || cls.isExtern || cls.isInterface || cls.interfaces.length != 0
 			|| cls.params.length != 0 || stack.contains( cls ) )
 			return false;
@@ -103,4 +111,3 @@ class ComponentLayout {
 	}
 }
 #end
-

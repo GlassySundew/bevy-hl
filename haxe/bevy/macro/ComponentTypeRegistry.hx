@@ -7,7 +7,7 @@ import haxe.macro.Type;
 import haxe.macro.TypeTools;
 
 typedef RegisteredComponent = {
-	final id : Int;
+	final id : Expr;
 	final name : String;
 	final type : Type;
 	final complexType : ComplexType;
@@ -16,10 +16,10 @@ typedef RegisteredComponent = {
 	final layoutCandidate : String;
 }
 
-/** Dense component IDs recovered from resources when compiler modules are reused. */
+/** Emits named component descriptors and references to their runtime IDs. */
 class ComponentTypeRegistry {
 
-	static inline final RESOURCE_PREFIX = "bevy.component.dense.";
+	static inline final RESOURCE_PREFIX = "bevy.component.type.";
 
 	public static function configure() : Void {
 
@@ -52,8 +52,7 @@ class ComponentTypeRegistry {
 		final status : Map<String, Bool> = [];
 		for ( resource => bytes in Context.getResources() ) {
 			if ( !StringTools.startsWith( resource, RESOURCE_PREFIX ) ) continue;
-			final name = descriptorName( bytes );
-			if ( name == null ) continue;
+			final name = resource.substr( RESOURCE_PREFIX.length );
 			final payload = bytes.toString();
 			status.set( name, payload.charAt( 0 ) == "v" && payload.indexOf( "\n" ) > 3 );
 		}
@@ -77,53 +76,19 @@ class ComponentTypeRegistry {
 			default: type;
 		};
 		final name = TypeTools.toString( type );
-		if ( Context.defined( "display" ) )
-			return create(
-				type,
-				name,
-				DisplayTypeId.fromName( name ),
-				pos
-			);
-
-		final resources = Context.getResources();
-		var recoveredId : Null<Int> = null;
-		final occupied : Map<Int, String> = [];
-		for ( resource => bytes in resources ) {
-			if ( !StringTools.startsWith( resource, RESOURCE_PREFIX ) ) continue;
-			final id = resourceId( resource );
-			final registeredName = descriptorName( bytes );
-			if ( id == null || registeredName == null )
-				Context.error( 'Invalid Bevy component resource $resource', pos );
-			final occupiedName = occupied.get( id );
-			if ( occupiedName != null && occupiedName != registeredName )
-				Context.error(
-					'Component ID $id is shared by $occupiedName and $registeredName',
-					pos
-				);
-			occupied.set( id, registeredName );
-			if ( registeredName == name ) {
-				if ( recoveredId != null && recoveredId != id )
-					Context.error( 'Component $name has IDs $recoveredId and $id', pos );
-				recoveredId = id;
-			}
-		}
-
-		var assignedId : Int;
-		if ( recoveredId != null ) {
-			assignedId = recoveredId;
-		} else {
-			assignedId = 0;
-			while ( occupied.exists( assignedId ) )assignedId++;
-		}
-		final component = create( type, name, assignedId, pos );
-		bindDescriptorResource( component );
+		final display = Context.defined( "display" );
+		final id = display
+			? macro $v{DisplayTypeId.fromName( name )}
+			: TypeIdField.resolve( "Component", name, macro bevy.ComponentCatalog.idForName( $v{name} ) );
+		final component = create( type, name, id, pos );
+		if ( !display ) bindDescriptorResource( component );
 		return component;
 	}
 
 	static function create(
 		type : Type,
 		name : String,
-		id : Int,
+		id : Expr,
 		pos : Position
 	) : RegisteredComponent {
 
@@ -141,40 +106,10 @@ class ComponentTypeRegistry {
 		return component;
 	}
 
-	static function resourceId( resource : String ) : Null<Int> {
-
-		final suffix = resource.substr( RESOURCE_PREFIX.length );
-		final separator = suffix.indexOf( "." );
-		return Std.parseInt( separator < 0 ? suffix : suffix.substr( 0, separator ) );
-	}
-
-	static function resourceName( id : Int ) : String {
-
-		final module = Context.getLocalModule();
-		final moduleId = haxe.crypto.Crc32.make( haxe.io.Bytes.ofString( module ) );
-		return RESOURCE_PREFIX + id + "." + StringTools.hex( moduleId, 8 );
-	}
-
-	static function descriptorName( bytes : Null<haxe.io.Bytes> ) : Null<String> {
-
-		if ( bytes == null || bytes.length == 0 )
-			return null;
-		final payload = bytes.toString();
-		if ( payload.charAt( 0 ) == "v" )
-			return payload.substr( payload.indexOf( "\n" ) + 1 );
-		return
-			(
-				payload.length > 1
-				&& ( payload.charAt( 1 ) == "0" || payload.charAt( 1 ) == "1" )
-			)
-				? payload.substr( 2 )
-				: payload.substr( 1 );
-	}
-
 	static function bindDescriptorResource( component : RegisteredComponent ) : Void {
 
 		Context.addResource(
-			resourceName( component.id ),
+			RESOURCE_PREFIX + component.name,
 			haxe.io.Bytes.ofString(
 				"v" + ( component.sparse ? "1" : "0" )
 				+ ( component.relationship ? "1" : "0" ) + component.layoutCandidate + "\n" + component.name

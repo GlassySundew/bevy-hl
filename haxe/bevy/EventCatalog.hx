@@ -4,7 +4,24 @@ package bevy;
 @:noCompletion
 class EventCatalog {
 
+	static inline final RESOURCE_PREFIX = "bevy.event.type.";
+	static final ids : Map<String, Int> = [];
+	static var resourcesLoaded : Bool = false;
 	static final factories : Array<Void -> IEventChannel> = [];
+
+	public static function idForName( name : String ) : Int {
+
+		if ( !resourcesLoaded ) {
+			final resources = haxe.Resource.listNames().filter( name -> StringTools.startsWith( name, RESOURCE_PREFIX ) );
+			resources.sort( Reflect.compare );
+			for ( id => resource in resources )
+				ids.set( resource.substr( RESOURCE_PREFIX.length ), id );
+			resourcesLoaded = true;
+		}
+		final id = ids.get( name );
+		if ( id == null ) throw 'Missing Bevy event descriptor for $name';
+		return id;
+	}
 
 	public static function registerFactory( id : Int, factory : Void -> IEventChannel ) : Bool {
 

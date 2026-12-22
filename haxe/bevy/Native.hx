@@ -33,6 +33,26 @@ class Native {
 		return null;
 	}
 
+	#if (bevy_inline_components && !macro)
+	@:allow(bevy.World)
+	static function world_assert_writable( world : NativeWorld ) : Void {}
+
+	@:allow(bevy.QueryBase)
+	static function query_begin_read( world : NativeWorld, query : NativeQuery ) : Bool return false;
+
+	@:allow(bevy.ReadOnlyQuery)
+	@:allow(bevy.QueryBase)
+	static function query_end_read( query : NativeQuery ) : Void {}
+
+	@:allow(bevy.ReadOnlyQuery)
+	static function query_borrow_column( query : NativeQuery, component : Int,
+		out : hl.NativeArray<hl.Bytes> ) : Bool return false;
+
+	@:allow(bevy.ReadOnlyQuery)
+	static function query_borrow_field( query : NativeQuery, component : Int,
+		path : String, offset : hl.Ref<Int> ) : Int return -1;
+	#end
+
 	public static function world_close( world : NativeWorld ) : Void {}
 
 	public static function world_clear_trackers( world : NativeWorld ) : Void {}

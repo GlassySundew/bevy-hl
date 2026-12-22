@@ -18,7 +18,7 @@ use bevy_ecs::{
     relationship::RelationshipAccessorInitializer,
 };
 
-pub const BRIDGE_VERSION: u32 = 7;
+pub const BRIDGE_VERSION: u32 = 8;
 pub const COMPONENT_INSERT_FAILED: u32 = 0;
 pub const COMPONENT_INSERTED: u32 = 1;
 pub const COMPONENT_INSERT_DUPLICATE: u32 = 2;
@@ -777,6 +777,55 @@ pub unsafe extern "C" fn bevy_rs_query_fill_values(
         *slot = value;
     }
     handle
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bevy_rs_query_column_type(
+    query: *const BridgeQuery,
+    column: usize,
+) -> usize {
+    unsafe { query.as_ref() }
+        .and_then(|query| query.required.get(column))
+        .map_or(0, |storage| storage.type_tag)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bevy_rs_query_borrow_column(
+    world: *const BridgeWorld,
+    query: *const BridgeQuery,
+    column: usize,
+    out: *mut *const u8,
+    len: usize,
+) -> bool {
+    let (Some(world), Some(query)) = (unsafe { world.as_ref() }, unsafe { query.as_ref() }) else {
+        return false;
+    };
+    let Some(storage) = query
+        .required
+        .get(column)
+        .filter(|storage| storage.type_tag != 0)
+    else {
+        return false;
+    };
+    if query.entities.len() != len || (len > 0 && out.is_null()) {
+        return false;
+    }
+    if len == 0 {
+        return true;
+    }
+    // SAFETY: C supplies len writable pointer slots and freezes structural changes
+    // to the originating world until the caller is finished with the column.
+    let slots = unsafe { std::slice::from_raw_parts_mut(out, len) };
+    for (slot, handle) in slots.iter_mut().zip(&query.entities) {
+        let Some(entity) = world.entity(*handle) else {
+            return false;
+        };
+        let Some(ptr) = world.world.get_by_id(entity, storage.id) else {
+            return false;
+        };
+        *slot = ptr.as_ptr().cast();
+    }
+    true
 }
 
 #[unsafe(no_mangle)]

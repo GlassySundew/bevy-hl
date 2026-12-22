@@ -28,10 +28,17 @@ class EntityHandle {
 	}
 
 	public inline function toString() : String {
+
 		return 'ent : $ent, gen : $gen';
 	}
 
 	public inline function equals( handle : EntityHandle ) {
+
 		return handle.rawEntity == rawEntity && handle.gen == gen;
+	}
+
+	public inline function clone() : EntityHandle {
+
+		return new EntityHandle( ent, gen );
 	}
 }

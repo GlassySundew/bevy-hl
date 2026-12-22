@@ -11,8 +11,9 @@ typedef ComponentDefinition = {
 @:noCompletion
 class ComponentCatalog {
 
-	static inline final RESOURCE_PREFIX = "bevy.component.dense.";
+	static inline final RESOURCE_PREFIX = "bevy.component.type.";
 	static final definitions : Array<Null<ComponentDefinition>> = [];
+	static final ids : Map<String, Int> = [];
 	static var resourcesLoaded : Bool = false;
 
 	public static function register( id : Int, name : String, sparse : Bool, ?relationship : Bool = false, ?layout : String = "" ) : Bool {
@@ -26,32 +27,30 @@ class ComponentCatalog {
 		return true;
 	}
 
+	public static function idForName( name : String ) : Int {
+
+		loadResources();
+		final id = ids.get( name );
+		if ( id == null ) throw 'Missing Bevy component descriptor for $name';
+		return id;
+	}
+
 	static function loadResources() : Void {
 
 		if ( resourcesLoaded ) return;
-		resourcesLoaded = true;
-		for ( resourceName in haxe.Resource.listNames() ) {
-			if ( !StringTools.startsWith( resourceName, RESOURCE_PREFIX ) ) continue;
-			final suffix = resourceName.substr( RESOURCE_PREFIX.length );
-			final separator = suffix.indexOf( "." );
-			final id = Std.parseInt(
-				separator < 0 ? suffix : suffix.substr( 0, separator )
-			);
-			final bytes = haxe.Resource.getBytes( resourceName );
-			if ( id == null || bytes == null || bytes.length == 0 )
-				throw 'Invalid Bevy component resource $resourceName';
-			final payload = bytes.toString();
-			if ( payload.charAt( 0 ) == "v" ) {
-				final separator = payload.indexOf( "\n" );
-				if ( separator < 3 ) throw 'Invalid Bevy component resource $resourceName';
-				register( id, payload.substr( separator + 1 ), payload.charAt( 1 ) == "1",
-					payload.charAt( 2 ) == "1", payload.substring( 3, separator ) );
-				continue;
-			}
-			final hasKind = payload.length > 1 && (payload.charAt(1) == "0" || payload.charAt(1) == "1");
-			register(id, payload.substr(hasKind ? 2 : 1), payload.charAt(0) == "1",
-				hasKind && payload.charAt(1) == "1");
+		final resources = haxe.Resource.listNames().filter( name -> StringTools.startsWith( name, RESOURCE_PREFIX ) );
+		resources.sort( Reflect.compare );
+		for ( resource in resources ) {
+			final name = resource.substr( RESOURCE_PREFIX.length );
+			final payload = haxe.Resource.getString( resource );
+			final separator = payload == null ? -1 : payload.indexOf( "\n" );
+			if ( separator < 3 || payload.charAt( 0 ) != "v" || payload.substr( separator + 1 ) != name )
+				throw 'Invalid Bevy component resource $resource';
+			final id = definitions.length;
+			register( id, name, payload.charAt( 1 ) == "1", payload.charAt( 2 ) == "1", payload.substring( 3, separator ) );
+			ids.set( name, id );
 		}
+		resourcesLoaded = true;
 	}
 
 	public static function get( id : Int ) : Null<ComponentDefinition> {

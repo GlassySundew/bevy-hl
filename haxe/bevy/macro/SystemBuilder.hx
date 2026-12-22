@@ -10,15 +10,19 @@ using StringTools;
 
 private typedef ComponentArg = {
 	final index : Int;
-	final id : Int;
+	final id : Expr;
 	final name : String;
 	final typeName : String;
 	final typeExpr : Expr;
 	final optional : Bool;
 	final sparse : Bool;
+	final ?snapshotProject : Expr -> Expr;
+	final ?borrowedGetters : Expr;
 }
 
 private typedef UpdateListener = {
+	final borrowedArgs : Array<Int>;
+	final commandsArg : Int;
 	final field : Field;
 	final fn : Function;
 	final components : Array<ComponentArg>;
@@ -42,7 +46,7 @@ private typedef EventListener = {
 	final field : Field;
 	final fn : Function;
 	final eventIndex : Int;
-	final eventId : Int;
+	final eventId : Expr;
 	final eventType : ComplexType;
 	final hasEntityHandleField : Bool;
 	final components : Array<ComponentArg>;
@@ -127,7 +131,13 @@ class SystemBuilder {
 		final updateOrder = makeUpdateOrder( local.meta.get() );
 		if ( updateOrder != null ) fields.push( updateOrder );
 
-		fields.push( makeUpdate( listeners, queryBindings ) );
+		var commandBuffer : Null<Expr> = null;
+		if ( Lambda.exists( listeners, listener -> listener.commandsArg >= 0 ) ) {
+			final field = makeCommandBufferField( local );
+			fields.push( field );
+			commandBuffer = fieldExpr( field.name, field.pos );
+		}
+		fields.push( makeUpdate( listeners, queryBindings, commandBuffer ) );
 		if ( eventListeners.length > 0 )
 			fields.push( makeEventRegistration( eventListeners ) );
 		if ( resourceFields.length > 0 ) {
@@ -169,6 +179,8 @@ class SystemBuilder {
 				continue;
 			}
 			final resolved = Context.resolveType( arg.type, field.pos );
+			if ( isCommandsType( resolved ) )
+				Context.error( "Commands can only be injected into @:update listeners", field.pos );
 			resolvedArgs[index] = resolved;
 			final typeName = TypeTools.toString( resolved );
 			if ( typeName == "Float" || isEntityType( resolved ) ) continue;
@@ -226,7 +238,7 @@ class SystemBuilder {
 			field : field,
 			fn : fn,
 			eventIndex : eventIndex,
-			eventId : EventTypeRegistry.register( eventResolved, field.pos ),
+			eventId : EventTypeRegistry.register( eventResolved ),
 			eventType : fn.args[eventIndex].type,
 			hasEntityHandleField : eventHasEntityHandle,
 			components : components,
@@ -237,6 +249,8 @@ class SystemBuilder {
 	}
 
 	static function parseListener( field : Field, fn : Function ) : UpdateListener {
+		final borrowedArgs : Array<Int> = [];
+		var commandsArg = -1;
 		final components : Array<ComponentArg> = [];
 		final entityArgs : Array<Int> = [];
 		final dtArgs : Array<Int> = [];
@@ -246,14 +260,37 @@ class SystemBuilder {
 				Context.error( 'System listener argument ${arg.name} needs an explicit type', field.pos );
 				continue;
 			}
+			final readOnly = arg.meta != null && Lambda.exists( arg.meta, entry -> entry.name == ":read_only" );
 			final resolved = Context.resolveType( arg.type, field.pos );
 			final typeName = TypeTools.toString( resolved );
-			if ( isEntityType( resolved ) ) {
+			if ( isCommandsType( resolved ) ) {
+				if ( commandsArg >= 0 || arg.opt || arg.value != null || readOnly )
+					Context.error( "An @:update listener can have one required Commands argument", field.pos );
+				commandsArg = index;
+			} else if ( isEntityType( resolved ) ) {
+				if ( readOnly ) Context.error( "@:read_only requires an inline component", field.pos );
 				entityArgs.push( index );
-			} else if ( typeName == "Float" ) {
+			} else if ( typeName == "Float" && !readOnly ) {
 				dtArgs.push( index );
 			} else {
 				final registered = ComponentTypeRegistry.register( resolved, field.pos );
+				var snapshotProject : Null<Expr -> Expr> = null;
+				var borrowedGetters : Null<Expr> = null;
+				if ( readOnly ) {
+					if ( arg.opt || arg.value != null || hasEventMetadata( field.meta ) )
+						Context.error( "@:read_only requires a non-optional update component", field.pos );
+					if ( Context.defined( "bevy_inline_components" )
+						&& registered.layoutCandidate != "" && !registered.relationship ) {
+						borrowedArgs.push( index );
+						final view = ReadOnlyView.forComponent( registered, field.pos );
+						arg.type = view.type;
+						borrowedGetters = view.getters;
+					} else {
+						final snapshot = ReadOnlyView.forSnapshot( registered, arg.type, field.pos );
+						arg.type = snapshot.type;
+						snapshotProject = snapshot.project;
+					}
+				}
 				components.push( {
 					index : index,
 					id : registered.id,
@@ -261,7 +298,9 @@ class SystemBuilder {
 					typeName : registered.name,
 					typeExpr : typeExpr( resolved, field.pos ),
 					optional : arg.opt,
-					sparse : registered.sparse
+					sparse : registered.sparse,
+					snapshotProject : snapshotProject,
+					borrowedGetters : borrowedGetters
 				} );
 			}
 		}
@@ -273,6 +312,8 @@ class SystemBuilder {
 				excludes.push( value );
 
 		return {
+			borrowedArgs : borrowedArgs,
+			commandsArg : commandsArg,
 			field : field,
 			fn : fn,
 			components : components,
@@ -370,8 +411,8 @@ class SystemBuilder {
 			for ( optional in binding.optionalIds ) {
 				final target = fieldExpr( optional.fieldName, optional.component.typeExpr.pos );
 				body.push( macro {
-					world.ensureComponentRegistered( $v{optional.component.id} );
-					$target = $v{optional.component.id};
+					world.ensureComponentRegistered( ${optional.component.id} );
+					$target = ${optional.component.id};
 				} );
 			}
 		}
@@ -380,11 +421,32 @@ class SystemBuilder {
 		} ).fields[0];
 	}
 
-	static function makeUpdate( listeners : Array<UpdateListener>, bindings : Array<QueryBinding> ) : Field {
+	static function makeCommandBufferField( local : ClassType ) : Field {
+		final owner = ~/[^A-Za-z0-9_]/g.replace( local.module + "_" + local.name, "_" );
+		return {
+			name : '__bevyCommandBuffer_$owner',
+			access : [APrivate, AFinal],
+			kind : FVar( macro : bevy.Commands.CommandBuffer, macro new bevy.Commands.CommandBuffer() ),
+			pos : Context.currentPos()
+		};
+	}
+
+	static function makeUpdate( listeners : Array<UpdateListener>, bindings : Array<QueryBinding>,
+		commandBuffer : Null<Expr> ) : Field {
 		final body : Array<Expr> = [macro super.__update__( dt )];
 		for ( listener in listeners ) {
 			final binding = Lambda.find( bindings, candidate -> candidate.listener == listener );
-			body.push( emitListener( listener, binding ) );
+			final run = emitListener( listener, binding );
+			body.push( listener.commandsArg < 0 ? run : macro {
+				final __bevyCommands = $commandBuffer.open();
+				try {
+					$run;
+				} catch ( error : Dynamic ) {
+					@:privateAccess __bevyCommands.discard();
+					throw error;
+				}
+				@:privateAccess __bevyCommands.apply( world );
+			} );
 		}
 		body.push( macro flushDeferred() );
 
@@ -397,8 +459,8 @@ class SystemBuilder {
 	static function makeEventRegistration( listeners : Array<EventListener> ) : Field {
 		final registrations : Array<Expr> = [macro super.__registerEventHandlers__()];
 		for ( listener in listeners ) {
-			final componentIds = listener.components.map( component -> macro $v{component.id} );
-			final excludedIds = listener.excludes.map( component -> macro $v{component.id} );
+			final componentIds = listener.components.map( component -> component.id );
+			final excludedIds = listener.excludes.map( component -> component.id );
 			final args : Array<Expr> = [];
 			for ( index in 0...listener.fn.args.length ) {
 				if ( index == listener.eventIndex ) {
@@ -444,7 +506,7 @@ class SystemBuilder {
 				final __bevyEventComponentIds : Array<Int> = [$a{componentIds}];
 				final __bevyEventExcludedIds : Array<Int> = [$a{excludedIds}];
 				final __bevyEventChannel : bevy.EventChannel<$type> = cast world.eventBus.channelUntyped(
-					$v{listener.eventId},
+					${listener.eventId},
 					function() : bevy.IEventChannel
 						return new bevy.EventChannel<$type>()
 				);
@@ -461,11 +523,14 @@ class SystemBuilder {
 
 	static function emitListener( listener : UpdateListener, binding : Null<QueryBinding> ) : Expr {
 		if ( binding == null ) {
-			final directArgs : Array<Expr> = [for ( _ in listener.fn.args ) macro dt];
+			final directArgs : Array<Expr> = [for ( index in 0...listener.fn.args.length )
+				index == listener.commandsArg ? macro __bevyCommands : macro dt];
 			return macro $i{listener.field.name}( $a{directArgs} );
 		}
 
 		final values : Map<Int, Expr> = [];
+		final readers : Array<Expr> = [];
+		final mixed = listener.borrowedArgs.length > 0;
 		var requiredIndex = 0;
 		for ( component in listener.components ) {
 			values[component.index] = if ( component.optional ) {
@@ -477,19 +542,40 @@ class SystemBuilder {
 			} else {
 				final storageIndex = requiredIndex++;
 				final type = listener.fn.args[component.index].type;
-				macro( cast __bevySystemQuery.snapshotValueAt( $v{storageIndex} ) : $type );
+				if ( listener.borrowedArgs.contains( component.index ) ) {
+					final reader = '__bevyReadOnly${component.index}';
+					final getters = component.borrowedGetters;
+					readers.push( macro var $reader = __bevyReadOnlyRows.component( $v{storageIndex}, $getters ) );
+					macro( cast $i{reader}( __bevySystemIndex ) : $type );
+				} else {
+					final value = mixed
+						? macro world.getDynamic( __bevySystemEntity, ${component.id} )
+						: macro __bevySystemQuery.snapshotValueAt( $v{storageIndex} );
+					component.snapshotProject == null
+						? macro ( cast $value : $type )
+						: component.snapshotProject( value );
+				}
 			}
 		}
 		for ( index in listener.entityArgs )
 			values[index] = macro __bevySystemEntity;
 		for ( index in listener.dtArgs )
 			values[index] = macro dt;
+		if ( listener.commandsArg >= 0 )
+			values[listener.commandsArg] = macro __bevyCommands;
 
 		final callArgs : Array<Expr> = [];
 		for ( index in 0...listener.fn.args.length )
 			callArgs.push( cast values[index] );
 
 		final query = fieldExpr( binding.fieldName, listener.field.pos );
+		if ( mixed ) {
+			readers.push( macro for ( __bevySystemIndex in 0...__bevyReadOnlyRows.length ) {
+				final __bevySystemEntity = __bevyReadOnlyRows.entityAt( __bevySystemIndex );
+				$i{listener.field.name}( $a{callArgs} );
+			} );
+			return macro $query.withReadOnly( __bevyReadOnlyRows -> $b{readers} );
+		}
 		return macro {
 			final __bevySystemQuery : bevy.QueryBase = $query;
 			__bevySystemQuery.refresh();
@@ -505,6 +591,13 @@ class SystemBuilder {
 		return listener.components.length > 0
 			|| listener.entityArgs.length > 0
 			|| listener.excludes.length > 0;
+	}
+
+	static function isCommandsType( type : Type ) : Bool {
+		return switch Context.follow( type ) {
+			case TAbstract( ref, _ ): ref.get().module == "bevy.Commands" && ref.get().name == "Commands";
+			default: false;
+		};
 	}
 
 	static function fieldExpr( name : String, pos : Position ) : Expr {

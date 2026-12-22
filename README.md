@@ -19,14 +19,16 @@ Haxe macro-generated code -> HashLink native primitive -> C ABI shim -> Bevy ECS
 ```
 
 Haxe macros run in the compiler process; they do not call Bevy directly. They
-resolve component types and storage metadata and assign each discovered type a
-dense compile-time bridge ID. Generated component access uses integer literals;
-there are no runtime type-name hashes or registration calls in the hot path.
+resolve component types and storage metadata. Generated code refers to a
+static field keyed by the component type name. At startup, the catalog assigns
+dense bridge IDs from the named descriptors, and each field resolves its ID
+once. Module-bound descriptors survive when `--connect` reuses a typed
+module, so a newly typed module and a cached module can use the same type
+regardless of typing order. Event IDs use the same strategy.
+
 When a world starts, it registers every discovered descriptor with Bevy once.
 Because Bevy owns its internal `ComponentId` allocation, Rust retains a compact
-per-world vector from bridge ID to Bevy ID. Dense IDs are recovered from
-module-bound resources when `--connect` reuses a cached module, so incremental
-compilation does not depend on macro execution order.
+per-world vector from bridge ID to Bevy ID.
 
 ## Current API
 
@@ -61,6 +63,79 @@ value)`, or `storage.replace(entity, value)` for dynamic storage. Inserting or
 replacing copies the value into Bevy, so later changes to the input object have
 no effect. Existing game code can adopt this flag after migrating code that
 mutates component objects or relies on their identity.
+
+Use `query.withReadOnly` to borrow fields directly from inline Bevy storage.
+Bind a required component by type with `rows.read(ComponentType)` before
+the row loop. The returned function takes a row index and exposes typed
+read-only properties. Packed nested fields use normal property access,
+and scalar components expose `.value` with the original component type.
+
+```haxe
+final query = world.query([UnitChunk]);
+final total = query.withReadOnly(rows -> {
+    final chunkAt = rows.read(UnitChunk);
+    var total = 0;
+    for (row in 0...rows.length)
+        total += chunkAt(row).x;
+    return total;
+});
+```
+
+Readers support integer, 64-bit integer, float, and boolean fields. Invalid
+paths, type mismatches, and managed columns throw. The scope GC-roots the
+native world and query and releases both if the callback returns or throws.
+Readers retained past the callback throw on use. Structural changes and
+component writes on that world throw for the duration of the borrow, including
+spawn, despawn, relationship changes, and closing the world. Other worlds
+remain independent. The scope follows the bridge's owning-thread restriction.
+
+A system update can mix borrowed and copied components. Mark a required
+inline component parameter with `@:read_only`. The macro matches the declared
+component type and generates typed read-only properties for its public stored
+fields. Access them directly, including packed nested fields such as
+`component.inner.x`. A scalar component exposes `component.value` with its
+declared component type, including abstracts backed by a scalar.
+Read-only views also expose public getter properties such as
+`EntityHandle.ent`. Borrowed views invoke computed getters on a detached
+component copy when accessed. Stored fields still read directly from inline
+storage, and the view exposes no setters.
+Public instance methods of pointer-free structs are also available. For
+example, a read-only `EntityHandle` supports `equals` and `clone`. Each method
+runs on a fresh detached receiver in both storage modes. Mutations to that
+receiver are discarded unless you explicitly write an owned result to ECS.
+Unmarked parameters keep normal access semantics, including copy-on-read for
+inline components and optional filters.
+
+```haxe
+@:upd
+function move(@:read_only velocity : Velocity, position : Position, entity : bevy.Entity,
+    commands : bevy.Commands) {
+    position.x += velocity.x;
+    commands.replace(entity, position);
+}
+```
+
+Declare a required `bevy.Commands` parameter on an update listener to queue
+ECS writes. Commands from all matching entities run in FIFO order after that
+listener's traversal releases the query and before the next listener starts.
+An update listener without a query applies its commands when it returns.
+The same timing applies with and without inline storage. Borrowed parameters
+expire at the end of the traversal, so extract any needed field values before
+queueing commands.
+
+Commands support `add`, `addIfMissing`, `replace`, `remove`, `spawn`, and
+`despawn`. They use the world's component rules, including explicit typedef
+annotations for scalar aliases. Arguments are evaluated when queued. Mutable
+objects retain their identity until the command runs. `spawn` creates the
+entity at apply time and returns no entity handle.
+
+If a listener throws, its buffer is discarded. If applying a command throws,
+the remaining commands are discarded and earlier successful writes stand.
+The system reuses its queue across listeners and ticks. Each injected
+`Commands` value expires when its listener ends, including values captured
+by callbacks for later use.
+The existing `deferredQueue` still runs arbitrary callbacks at the end of
+the system update.
 
 `-D bevy_component_report=components.tsv` writes a sorted list of registered
 components and their unmanaged classification at compile time. The bare flag

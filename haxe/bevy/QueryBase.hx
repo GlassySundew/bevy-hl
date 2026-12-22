@@ -27,6 +27,9 @@ class QueryBase {
 
 	var activations : Int = 1;
 	@:noCompletion final nativeQuery : NativeQuery;
+	#if (bevy_inline_components && !macro)
+	final borrowedComponentIds : Array<Int>;
+	#end
 	@:noCompletion final snapshotValues : QueryNativeValues;
 
 	public function new(
@@ -38,6 +41,9 @@ class QueryBase {
 	) {
 		this.world = world;
 		this.requiredComponentIds = requiredComponentIds;
+		#if (bevy_inline_components && !macro)
+		borrowedComponentIds = requiredComponentIds.copy();
+		#end
 		this.excludedComponentIds = excludedComponentIds;
 		for ( component in requiredComponentIds ) world.ensureComponentRegistered( component );
 		for ( component in excludedComponentIds ) world.ensureComponentRegistered( component );
@@ -130,6 +136,28 @@ class QueryBase {
 		if ( activations > 0 )
 			activations--;
 	}
+
+	#if (bevy_inline_components && !macro)
+	/** Borrows inline component fields until the callback returns or throws. */
+	public function withReadOnly<T>( callback : ReadOnlyQuery -> T ) : T {
+
+		if ( !active ) throw "Cannot borrow an inactive Bevy query";
+		if ( !Native.query_begin_read( world.nativeHandle, nativeQuery ) )
+			throw "Cannot borrow this Bevy query while its world is closed or already borrowed";
+		var scope : Null<ReadOnlyQuery> = null;
+		var result : T;
+		try {
+			scope = new ReadOnlyQuery( world, nativeQuery, snapshotLength(), borrowedComponentIds );
+			result = callback( scope );
+		} catch ( error : Dynamic ) {
+			if ( scope == null ) Native.query_end_read( nativeQuery );
+			else scope.finish();
+			throw error;
+		}
+		scope.finish();
+		return result;
+	}
+	#end
 
 	public function iterUntyped( callback : ( Entity, Any ) -> Void ) : Void {
 
